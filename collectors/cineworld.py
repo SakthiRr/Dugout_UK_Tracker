@@ -641,8 +641,7 @@ class CineworldCollector(CinemaCollector):
                 }
 
             except Exception as error:
-                if attempt < 
-MAX_REQUEST_ATTEMPTS - 1:
+                if attempt < MAX_REQUEST_ATTEMPTS - 1:
                     time.sleep(RETRY_DELAYS[attempt])
                     continue
 
