@@ -1,0 +1,93 @@
+
+name: Manual Cinema Tracking
+
+on:
+  workflow_dispatch:
+    inputs:
+      movie_title:
+        description: "Movie title"
+        required: true
+        default: "King"
+        type: string
+
+      release_date:
+        description: "Movie release date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-24"
+        type: string
+
+      operator:
+        description: "Cinema operator"
+        required: true
+        default: "cineworld"
+        type: choice
+        options:
+          - cineworld
+
+      start_date:
+        description: "Tracking start date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-20"
+        type: string
+
+      end_date:
+        description: "Tracking end date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-24"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  manual-tracking:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      MOVIE_TITLE: ${{ inputs.movie_title }}
+      RELEASE_DATE: ${{ inputs.release_date }}
+      OPERATOR: ${{ inputs.operator }}
+      START_DATE: ${{ inputs.start_date }}
+      END_DATE: ${{ inputs.end_date }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Initialise database
+        run: |
+          python -m tracker.cli --database data/tracker.db init
+
+      - name: Register movie
+        run: |
+          python -m tracker.cli --database data/tracker.db add-movie \
+            --title "$MOVIE_TITLE" \
+            --release-date "$RELEASE_DATE"
+
+      - name: Run cinema tracking
+        run: |
+          python -m tracker.cli --database data/tracker.db run \
+            --operator "$OPERATOR" \
+            --movie "$MOVIE_TITLE" \
+            --start-date "$START_DATE" \
+            --end-date "$END_DATE"
+
+      - name: Upload tracking database
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-uk-tracker-database
+          path: data/tracker.db
+          if-no-files-found: warn
+          retention-days: 30
