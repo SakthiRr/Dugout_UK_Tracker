@@ -1,4 +1,5 @@
 
+import inspect
 import time
 
 from tracker.cinemas import CinemaManager
@@ -8,8 +9,7 @@ from tracker.movies import MovieManager
 from tracker.operator_registry import create_default_registry
 
 
-# Conservative pacing for Cineworld's seat-availability endpoint.
-# This avoids repeating the earlier Cloudflare rate-limit problem.
+# Conservative Cineworld request pacing.
 SALES_REQUEST_GAP_SECONDS = 10
 PRICE_REQUEST_GAP_SECONDS = 0.5
 
@@ -31,6 +31,7 @@ class CollectorRunner:
         end_date,
     ):
         """Create and run the registered collector for an operator."""
+
         collector = self.registry.create(operator_code)
 
         return self.run(
@@ -41,7 +42,8 @@ class CollectorRunner:
         )
 
     def registered_operators(self):
-        """Return the operator codes with available collectors."""
+        """Return registered operator codes."""
+
         return self.registry.registered_operators()
 
     def _get_or_create_cinema(self, operator_code, venue):
@@ -51,9 +53,13 @@ class CollectorRunner:
                 SELECT cinema_id
                 FROM cinema_sources cs
                 JOIN operators o ON o.id = cs.operator_id
-                WHERE o.code = ? AND cs.source_venue_id = ?
+                WHERE o.code = ?
+                  AND cs.source_venue_id = ?
                 """,
-                (operator_code, venue.source_venue_id),
+                (
+                    operator_code,
+                    str(venue.source_venue_id),
+                ),
             ).fetchone()
 
         if existing:
@@ -99,10 +105,14 @@ class CollectorRunner:
 
         source_metadata = {
             "source_film_id": getattr(
-                show, "source_film_id", None
+                show,
+                "source_film_id",
+                None,
             ),
             "source_movie_title": getattr(
-                show, "source_movie_title", None
+                show,
+                "source_movie_title",
+                None,
             ),
         }
 
@@ -144,7 +154,7 @@ class CollectorRunner:
         run_id,
         seat_result,
     ):
-        """Persist one full seat snapshot and its observation."""
+        """Save one full seat snapshot and its summary observation."""
 
         captured_at = seat_result.get("captured_at")
 
@@ -169,11 +179,16 @@ class CollectorRunner:
             snapshot_id = cursor.lastrowid
 
             seat_statuses = seat_result.get(
-                "seat_statuses", {}
+                "seat_statuses",
+                {},
             )
 
             records = [
-                (snapshot_id, str(seat_id), status)
+                (
+                    snapshot_id,
+                    str(seat_id),
+                    status,
+                )
                 for seat_id, status in seat_statuses.items()
             ]
 
@@ -201,8 +216,12 @@ class CollectorRunner:
                     sold_seats,
                     occupancy
                 )
-                VALUES (?, ?, COALESCE(?, CURRENT_TIMESTAMP),
-                        'captured', ?, ?, ?)
+                VALUES (
+                    ?, ?,
+                    COALESCE(?, CURRENT_TIMESTAMP),
+                    'captured',
+                    ?, ?, ?
+                )
                 ON CONFLICT(screening_id, run_id)
                 DO UPDATE SET
                     observed_at = excluded.observed_at,
@@ -229,7 +248,7 @@ class CollectorRunner:
         run_id,
         price_result,
     ):
-        """Persist one ticket-price snapshot."""
+        """Save one ticket-price snapshot."""
 
         captured_at = price_result.get("captured_at")
 
@@ -242,7 +261,11 @@ class CollectorRunner:
                     captured_at,
                     currency
                 )
-                VALUES (?, ?, COALESCE(?, CURRENT_TIMESTAMP), 'GBP')
+                VALUES (
+                    ?, ?,
+                    COALESCE(?, CURRENT_TIMESTAMP),
+                    'GBP'
+                )
                 """,
                 (
                     screening_id,
@@ -321,30 +344,40 @@ class CollectorRunner:
         """
         Save an indicative gross estimate.
 
-        This is sold-status seats multiplied by the standard Adult
-        ticket face price. It is not verified ticket revenue.
+        Calculation:
+        sold-status seats x unrestricted default Adult ticket price.
+
+        This is not confirmed ticket revenue.
         """
 
         if adult_price is None:
             return False
 
         try:
-            adult_price_pence = round(float(adult_price) * 100)
+            adult_price_pence = round(
+                float(adult_price) * 100
+            )
         except (TypeError, ValueError):
             return False
 
         if adult_price_pence <= 0:
             return False
 
-        sold_seats = int(sold_seats or 0)
+        try:
+            sold_seats = int(sold_seats or 0)
+        except (TypeError, ValueError):
+            return False
+
+        if sold_seats < 0:
+            return False
 
         estimated_gross_pence = (
             sold_seats * adult_price_pence
         )
 
-        basis = (
-            "Indicative proxy: sold-status seats x unrestricted "
-            "default Adult ticket face price. "
+        calculation_basis = (
+            "Indicative proxy: sold-status seats multiplied by "
+            "unrestricted default Adult ticket face price. "
             "Not confirmed ticket revenue."
         )
 
@@ -362,8 +395,10 @@ class CollectorRunner:
                 ON CONFLICT(screening_id, run_id)
                 DO UPDATE SET
                     estimated_sold = excluded.estimated_sold,
-                    estimated_gross_pence = excluded.estimated_gross_pence,
-                    calculation_basis = excluded.calculation_basis,
+                    estimated_gross_pence =
+                        excluded.estimated_gross_pence,
+                    calculation_basis =
+                        excluded.calculation_basis,
                     calculated_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -371,7 +406,7 @@ class CollectorRunner:
                     run_id,
                     sold_seats,
                     estimated_gross_pence,
-                    basis,
+                    calculation_basis,
                 ),
             )
 
@@ -385,7 +420,7 @@ class CollectorRunner:
         records_found,
         errors,
     ):
-        """Record the sales-collection result for this operator run."""
+        """Record sales collection status."""
 
         with self.database.session() as connection:
             operator = connection.execute(
@@ -427,9 +462,8 @@ class CollectorRunner:
         run_id,
     ):
         """
-        Collect seat maps and prices when supported by the collector.
-
-        Other operators without these methods remain unaffected.
+        Capture seats and prices for collectors that support both
+        operations. Collectors without these methods remain compatible.
         """
 
         summary = {
@@ -458,7 +492,10 @@ class CollectorRunner:
             None,
         )
 
-        if not callable(capture_seats) or not callable(capture_prices):
+        if (
+            not callable(capture_seats)
+            or not callable(capture_prices)
+        ):
             return summary
 
         rate_limited = False
@@ -491,7 +528,8 @@ class CollectorRunner:
 
                 else:
                     reason = seat_result.get(
-                        "reason", "Unknown seat capture failure"
+                        "reason",
+                        "Unknown seat capture failure",
                     )
 
                     summary["errors"].append(
@@ -508,7 +546,6 @@ class CollectorRunner:
                     )
                     break
 
-                # Brief pause between the seat and price endpoints.
                 time.sleep(PRICE_REQUEST_GAP_SECONDS)
 
                 price_result = capture_prices(source_id)
@@ -525,7 +562,8 @@ class CollectorRunner:
 
                 else:
                     reason = price_result.get(
-                        "reason", "Unknown price capture failure"
+                        "reason",
+                        "Unknown price capture failure",
                     )
 
                     summary["errors"].append(
@@ -547,7 +585,10 @@ class CollectorRunner:
                     saved = self._save_gross_estimate(
                         screening_id=screening_id,
                         run_id=run_id,
-                        sold_seats=seat_result.get("sold_seats", 0),
+                        sold_seats=seat_result.get(
+                            "sold_seats",
+                            0,
+                        ),
                         adult_price=adult_price,
                     )
 
@@ -555,14 +596,15 @@ class CollectorRunner:
                         summary["gross_estimates_saved"] += 1
                     else:
                         summary["errors"].append(
-                            f"{source_id}: Adult price unavailable; "
-                            "gross estimate not calculated."
+                            f"{source_id}: Standard Adult price "
+                            "unavailable; gross estimate skipped."
                         )
 
             except Exception as error:
                 message = (
                     f"{source_id}: "
-                    f"{type(error).__name__}: {str(error)[:300]}"
+                    f"{type(error).__name__}: "
+                    f"{str(error)[:300]}"
                 )
 
                 summary["errors"].append(message)
@@ -580,7 +622,6 @@ class CollectorRunner:
                 )
                 break
 
-            # Conservative gap between successive seat-map requests.
             if index < len(screenings) - 1:
                 time.sleep(SALES_REQUEST_GAP_SECONDS)
 
@@ -605,13 +646,70 @@ class CollectorRunner:
 
         return summary
 
-    def run(self, collector, movie_id, start_date, end_date):
+    @staticmethod
+    def _collect_with_aliases(
+        collector,
+        movie_title,
+        start_date,
+        end_date,
+        aliases,
+    ):
+        """
+        Pass registered aliases when supported.
+
+        Older test collectors with the three-argument collect()
+        interface continue to work.
+        """
+
+        collect_method = collector.collect
+
+        try:
+            signature = inspect.signature(collect_method)
+            signature.bind(
+                movie_title,
+                start_date,
+                end_date,
+                aliases=aliases,
+            )
+            supports_aliases = True
+
+        except (TypeError, ValueError):
+            supports_aliases = False
+
+        if supports_aliases:
+            return collect_method(
+                movie_title,
+                start_date,
+                end_date,
+                aliases=aliases,
+            )
+
+        return collect_method(
+            movie_title,
+            start_date,
+            end_date,
+        )
+
+    def run(
+        self,
+        collector,
+        movie_id,
+        start_date,
+        end_date,
+    ):
+        """Run discovery, save screenings, then collect sales data."""
+
         movie = self.movies.get_movie(movie_id)
 
         if not movie:
             raise ValueError(
                 "Movie is not registered in the database."
             )
+
+        aliases = [
+            item["alias"]
+            for item in movie.get("aliases", [])
+        ]
 
         run_id = self.database.create_tracking_run(
             run_type="manual",
@@ -623,9 +721,11 @@ class CollectorRunner:
         )
 
         result = None
+
         saved_cinemas = 0
         saved_screenings = 0
         saved_screening_records = []
+
         sales_summary = {
             "seat_snapshots_saved": 0,
             "price_snapshots_saved": 0,
@@ -637,10 +737,12 @@ class CollectorRunner:
         status = "failed"
 
         try:
-            result = collector.collect(
-                movie["canonical_title"],
-                start_date,
-                end_date,
+            result = self._collect_with_aliases(
+                collector=collector,
+                movie_title=movie["canonical_title"],
+                start_date=start_date,
+                end_date=end_date,
+                aliases=aliases,
             )
 
             venue_map = {}
@@ -663,10 +765,10 @@ class CollectorRunner:
                     continue
 
                 screening_id, created = self._save_screening(
-                    movie_id,
-                    collector.operator_code,
-                    show,
-                    cinema_id,
+                    movie_id=movie_id,
+                    operator_code=collector.operator_code,
+                    show=show,
+                    cinema_id=cinema_id,
                 )
 
                 if created:
@@ -677,19 +779,28 @@ class CollectorRunner:
                     "show": show,
                 })
 
-            # Sales capture happens only after screening IDs exist.
+            # Screening IDs are now saved. Sales collection can begin.
             sales_summary = self._collect_sales(
-                combined_errors = (
-                list(result.errors or [])
+                collector=collector,
+                screenings=saved_screening_records,
+                run_id=run_id,
+            )
+
+            discovery_errors = list(result.errors or [])
+            all_errors = (
+                discovery_errors
                 + sales_summary["errors"]
             )
 
-            if combined_errors:
+            if all_errors:
                 status = "partial"
+
             elif result.success:
                 status = "completed"
+
             elif result.venues or result.screenings:
                 status = "partial"
+
             else:
                 status = "failed"
 
@@ -703,8 +814,13 @@ class CollectorRunner:
                     run_id,
                     status=status,
                 )
+
             finally:
-                close = getattr(collector, "close", None)
+                close = getattr(
+                    collector,
+                    "close",
+                    None,
+                )
 
                 if callable(close):
                     close()
@@ -719,7 +835,9 @@ class CollectorRunner:
             "status": status,
             "venues_processed": saved_cinemas,
             "screenings_added": saved_screenings,
-            "screenings_processed": len(saved_screening_records),
+            "screenings_processed": len(
+                saved_screening_records
+            ),
             "seat_snapshots_saved": (
                 sales_summary["seat_snapshots_saved"]
             ),
@@ -727,10 +845,11 @@ class CollectorRunner:
                 sales_summary["price_snapshots_saved"]
             ),
             "price_entries_saved": (
-sales_summary["price_entries_saved"]
+                sales_summary["price_entries_saved"]
             ),
             "gross_estimates_saved": (
                 sales_summary["gross_estimates_saved"]
             ),
             "errors": combined_errors,
         }
+
