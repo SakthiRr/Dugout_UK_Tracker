@@ -45,11 +45,23 @@ class CinemaCollector(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def discover_showtimes(self, movie_title, start_date, end_date):
-        """Find screenings for a movie within a date range."""
+    def discover_showtimes(
+        self,
+        movie_title,
+        start_date,
+        end_date,
+        aliases=None,
+    ):
+        """Find screenings matching a movie title or its registered aliases."""
         raise NotImplementedError
 
-    def collect(self, movie_title, start_date, end_date):
+    def collect(
+        self,
+        movie_title,
+        start_date,
+        end_date,
+        aliases=None,
+    ):
         result = CollectionResult(
             operator_code=self.operator_code,
             success=False,
@@ -64,6 +76,7 @@ class CinemaCollector(ABC):
                 movie_title,
                 start_date,
                 end_date,
+                aliases=aliases or [],
             )
             result.success = True
 
