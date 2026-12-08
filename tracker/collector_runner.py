@@ -679,4 +679,58 @@ class CollectorRunner:
 
             # Sales capture happens only after screening IDs exist.
             sales_summary = self._collect_sales(
-                c
+                combined_errors = (
+                list(result.errors or [])
+                + sales_summary["errors"]
+            )
+
+            if combined_errors:
+                status = "partial"
+            elif result.success:
+                status = "completed"
+            elif result.venues or result.screenings:
+                status = "partial"
+            else:
+                status = "failed"
+
+        except Exception:
+            status = "failed"
+            raise
+
+        finally:
+            try:
+                self.database.finish_tracking_run(
+                    run_id,
+                    status=status,
+                )
+            finally:
+                close = getattr(collector, "close", None)
+
+                if callable(close):
+                    close()
+
+        combined_errors = (
+            list(result.errors or []) if result else []
+        ) + sales_summary["errors"]
+
+        return {
+            "run_id": run_id,
+            "operator": collector.operator_code,
+            "status": status,
+            "venues_processed": saved_cinemas,
+            "screenings_added": saved_screenings,
+            "screenings_processed": len(saved_screening_records),
+            "seat_snapshots_saved": (
+                sales_summary["seat_snapshots_saved"]
+            ),
+            "price_snapshots_saved": (
+                sales_summary["price_snapshots_saved"]
+            ),
+            "price_entries_saved": (
+sales_summary["price_entries_saved"]
+            ),
+            "gross_estimates_saved": (
+                sales_summary["gross_estimates_saved"]
+            ),
+            "errors": combined_errors,
+        }
