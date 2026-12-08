@@ -7,6 +7,7 @@ from tracker.operator_registry import create_default_registry
 
 
 class CollectorRunner:
+
     def __init__(self, database=None, registry=None):
         self.database = database or Database()
         self.cinemas = CinemaManager(self.database)
@@ -14,7 +15,13 @@ class CollectorRunner:
         self.movies = MovieManager(self.database)
         self.registry = registry or create_default_registry()
 
-    def run_operator(self, operator_code, movie_id, start_date, end_date):
+    def run_operator(
+        self,
+        operator_code,
+        movie_id,
+        start_date,
+        end_date,
+    ):
         """Create and run the registered collector for an operator."""
         collector = self.registry.create(operator_code)
 
@@ -60,20 +67,42 @@ class CollectorRunner:
 
         return cinema_id
 
-    def _save_screening(self, movie_id, operator_code, show, cinema_id):
+    def _save_screening(
+        self,
+        movie_id,
+        operator_code,
+        show,
+        cinema_id,
+    ):
         with self.database.session() as connection:
             existing = connection.execute(
                 """
                 SELECT ss.screening_id
                 FROM screening_sources ss
                 JOIN operators o ON o.id = ss.operator_id
-                WHERE o.code = ? AND ss.source_screening_id = ?
+                WHERE o.code = ?
+                  AND ss.source_screening_id = ?
                 """,
-                (operator_code, show.source_screening_id),
+                (
+                    operator_code,
+                    str(show.source_screening_id),
+                ),
             ).fetchone()
 
         if existing:
-            return existing["screening_id"], False
+            screening_id = existing["screening_id"]
+
+            # Update the existing source record.
+            # first_seen_at remains unchanged.
+            # last_seen_at is refreshed automatically.
+            self.screenings.link_source(
+                screening_id=screening_id,
+                operator_code=operator_code,
+                source_screening_id=show.source_screening_id,
+                source_url=show.booking_url,
+            )
+
+            return screening_id, False
 
         screening_id = self.screenings.add_screening(
             movie_id=movie_id,
@@ -134,7 +163,9 @@ class CollectorRunner:
                 saved_cinemas += 1
 
             for show in result.screenings:
-                cinema_id = venue_map.get(show.source_venue_id)
+                cinema_id = venue_map.get(
+                    show.source_venue_id
+                )
 
                 if cinema_id is None:
                     continue
