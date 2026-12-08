@@ -1,4 +1,6 @@
 
+import json
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -24,6 +26,16 @@ class CineworldCollector(CinemaCollector):
         self.headers = None
         self._venues = None
 
+        self.diagnostics = {
+            "requests_attempted": 0,
+            "requests_successful": 0,
+            "requests_failed": 0,
+            "showtimes_returned": 0,
+            "matching_showtimes": 0,
+            "film_titles": set(),
+            "errors": [],
+        }
+
     def _get_headers(self):
         if self.headers:
             return self.headers
@@ -36,8 +48,6 @@ class CineworldCollector(CinemaCollector):
 
         if not script:
             raise RuntimeError("Cineworld guest token not found.")
-
-        import json
 
         data = json.loads(script.string or script.get_text())
         token = data["props"]["pageProps"]["environment"]["gasToken"]
@@ -80,6 +90,11 @@ class CineworldCollector(CinemaCollector):
             )
 
         self._venues = venues
+
+        print(
+            f"CINEWORLD_VENUES_DISCOVERED: {len(venues)}"
+        )
+
         return venues
 
     def discover_showtimes(self, movie_title, start_date, end_date):
@@ -114,6 +129,8 @@ class CineworldCollector(CinemaCollector):
             for source_id, venue in venues_by_id.items():
                 cinema_id = source_id.zfill(3)
 
+                self.diagnostics["requests_attempted"] += 1
+
                 try:
                     response = self.session.get(
                         API_BASE
@@ -124,26 +141,45 @@ class CineworldCollector(CinemaCollector):
                     )
 
                     if response.status_code != 200:
-                        print(
-                            "Cineworld discovery failed:",
-                            venue.name,
-                            response.status_code,
+                        self.diagnostics["requests_failed"] += 1
+
+                        error = (
+                            f"{venue.name} ({cinema_id}) "
+                            f"{business_date}: HTTP {response.status_code}"
                         )
+
+                        self.diagnostics["errors"].append(error)
+                        print("CINEWORLD_REQUEST_FAILED:", error)
+
+                        time.sleep(0.15)
                         continue
+
+                    self.diagnostics["requests_successful"] += 1
 
                     payload = response.json()
 
-                    films = {
-                        film.get("id"): film.get(
-                            "title", {}
-                        ).get("text", "")
-                        for film in payload.get(
-                            "relatedData", {}
-                        ).get("films", [])
-                    }
+                    related_data = payload.get("relatedData", {})
+                    films = related_data.get("films", [])
 
-                    for show in payload.get("showtimes", []):
-                        film_name = films.get(show.get("filmId"), "")
+                    film_titles = {}
+
+                    for film in films:
+                        film_id = film.get("id")
+                        title = film.get("title", {}).get("text", "")
+
+                        if film_id is not None:
+                            film_titles[str(film_id)] = title
+
+                        if title:
+                            self.diagnostics["film_titles"].add(title)
+
+                    showtimes = payload.get("showtimes", [])
+
+                    self.diagnostics["showtimes_returned"] += len(showtimes)
+
+                    for show in showtimes:
+                        film_id = show.get("filmId")
+                        film_name = film_titles.get(str(film_id), "")
 
                         if normalize_title(film_name) != target:
                             continue
@@ -173,18 +209,35 @@ class CineworldCollector(CinemaCollector):
                             ),
                         )
 
+                    time.sleep(0.15)
+
                 except Exception as error:
-                    print(
-                        "Cineworld error:",
-                        venue.name,
-                        type(error).__name__,
+                    self.diagnostics["requests_failed"] += 1
+
+                    error_message = (
+                        f"{venue.name} ({cinema_id}) "
+                        f"{business_date}: "
+                        f"{type(error).__name__}: {str(error)[:300]}"
                     )
 
-                # Gentle pacing between cinema requests.
-                import time
-                time.sleep(0.15)
+                    self.diagnostics["errors"].append(error_message)
+                    print("CINEWORLD_REQUEST_ERROR:", error_message)
+
+                    time.sleep(0.15)
 
             current_date += timedelta(days=1)
+
+        self.diagnostics["matching_showtimes"] = len(discovered)
+
+        diagnostic_output = dict(self.diagnostics)
+        diagnostic_output["film_titles"] = sorted(
+            diagnostic_output["film_titles"]
+        )[:50]
+
+        print(
+            "CINEWORLD_DIAGNOSTICS:",
+            json.dumps(diagnostic_output, ensure_ascii=False)
+        )
 
         return list(discovered.values())
 
