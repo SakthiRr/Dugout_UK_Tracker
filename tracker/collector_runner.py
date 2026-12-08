@@ -1,9 +1,17 @@
 
+import time
+
 from tracker.cinemas import CinemaManager
 from tracker.screenings import ScreeningManager
 from tracker.database import Database
 from tracker.movies import MovieManager
 from tracker.operator_registry import create_default_registry
+
+
+# Conservative pacing for Cineworld's seat-availability endpoint.
+# This avoids repeating the earlier Cloudflare rate-limit problem.
+SALES_REQUEST_GAP_SECONDS = 10
+PRICE_REQUEST_GAP_SECONDS = 0.5
 
 
 class CollectorRunner:
@@ -130,6 +138,473 @@ class CollectorRunner:
 
         return screening_id, True
 
+    def _save_seat_capture(
+        self,
+        screening_id,
+        run_id,
+        seat_result,
+    ):
+        """Persist one full seat snapshot and its observation."""
+
+        captured_at = seat_result.get("captured_at")
+
+        with self.database.session() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO seat_snapshots (
+                    screening_id,
+                    run_id,
+                    snapshot_type,
+                    captured_at
+                )
+                VALUES (?, ?, 'full', COALESCE(?, CURRENT_TIMESTAMP))
+                """,
+                (
+                    screening_id,
+                    run_id,
+                    captured_at,
+                ),
+            )
+
+            snapshot_id = cursor.lastrowid
+
+            seat_statuses = seat_result.get(
+                "seat_statuses", {}
+            )
+
+            records = [
+                (snapshot_id, str(seat_id), status)
+                for seat_id, status in seat_statuses.items()
+            ]
+
+            if records:
+                connection.executemany(
+                    """
+                    INSERT INTO seat_records (
+                        snapshot_id,
+                        seat_id,
+                        seat_status
+                    )
+                    VALUES (?, ?, ?)
+                    """,
+                    records,
+                )
+
+            connection.execute(
+                """
+                INSERT INTO screening_observations (
+                    screening_id,
+                    run_id,
+                    observed_at,
+                    availability_status,
+                    available_seats,
+                    sold_seats,
+                    occupancy
+                )
+                VALUES (?, ?, COALESCE(?, CURRENT_TIMESTAMP),
+                        'captured', ?, ?, ?)
+                ON CONFLICT(screening_id, run_id)
+                DO UPDATE SET
+                    observed_at = excluded.observed_at,
+                    availability_status = excluded.availability_status,
+                    available_seats = excluded.available_seats,
+                    sold_seats = excluded.sold_seats,
+                    occupancy = excluded.occupancy
+                """,
+                (
+                    screening_id,
+                    run_id,
+                    captured_at,
+                    seat_result.get("available_seats"),
+                    seat_result.get("sold_seats"),
+                    seat_result.get("occupancy"),
+                ),
+            )
+
+        return snapshot_id
+
+    def _save_price_capture(
+        self,
+        screening_id,
+        run_id,
+        price_result,
+    ):
+        """Persist one ticket-price snapshot."""
+
+        captured_at = price_result.get("captured_at")
+
+        with self.database.session() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO price_snapshots (
+                    screening_id,
+                    run_id,
+                    captured_at,
+                    currency
+                )
+                VALUES (?, ?, COALESCE(?, CURRENT_TIMESTAMP), 'GBP')
+                """,
+                (
+                    screening_id,
+                    run_id,
+                    captured_at,
+                ),
+            )
+
+            snapshot_id = cursor.lastrowid
+
+            records = []
+
+            for item in price_result.get("ticket_prices", []):
+                price = item.get("price_including_tax")
+
+                if price is None:
+                    continue
+
+                try:
+                    price_pence = round(float(price) * 100)
+                except (TypeError, ValueError):
+                    continue
+
+                if price_pence < 0:
+                    continue
+
+                fee = item.get("booking_fee_including_tax")
+
+                try:
+                    fee_pence = (
+                        round(float(fee) * 100)
+                        if fee is not None
+                        else 0
+                    )
+                except (TypeError, ValueError):
+                    fee_pence = 0
+
+                ticket_type = (
+                    item.get("name")
+                    or item.get("ticket_type_id")
+                    or "Unknown"
+                )
+
+                records.append(
+                    (
+                        snapshot_id,
+                        str(ticket_type),
+                        price_pence,
+                        max(0, fee_pence),
+                    )
+                )
+
+            if records:
+                connection.executemany(
+                    """
+                    INSERT INTO ticket_prices (
+                        price_snapshot_id,
+                        ticket_type,
+                        price_pence,
+                        booking_fee_pence
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    records,
+                )
+
+        return snapshot_id, len(records)
+
+    def _save_gross_estimate(
+        self,
+        screening_id,
+        run_id,
+        sold_seats,
+        adult_price,
+    ):
+        """
+        Save an indicative gross estimate.
+
+        This is sold-status seats multiplied by the standard Adult
+        ticket face price. It is not verified ticket revenue.
+        """
+
+        if adult_price is None:
+            return False
+
+        try:
+            adult_price_pence = round(float(adult_price) * 100)
+        except (TypeError, ValueError):
+            return False
+
+        if adult_price_pence <= 0:
+            return False
+
+        sold_seats = int(sold_seats or 0)
+
+        estimated_gross_pence = (
+            sold_seats * adult_price_pence
+        )
+
+        basis = (
+            "Indicative proxy: sold-status seats x unrestricted "
+            "default Adult ticket face price. "
+            "Not confirmed ticket revenue."
+        )
+
+        with self.database.session() as connection:
+            connection.execute(
+                """
+                INSERT INTO gross_estimates (
+                    screening_id,
+                    run_id,
+                    estimated_sold,
+                    estimated_gross_pence,
+                    calculation_basis
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(screening_id, run_id)
+                DO UPDATE SET
+                    estimated_sold = excluded.estimated_sold,
+                    estimated_gross_pence = excluded.estimated_gross_pence,
+                    calculation_basis = excluded.calculation_basis,
+                    calculated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    screening_id,
+                    run_id,
+                    sold_seats,
+                    estimated_gross_pence,
+                    basis,
+                ),
+            )
+
+        return True
+
+    def _record_sales_log(
+        self,
+        run_id,
+        operator_code,
+        status,
+        records_found,
+        errors,
+    ):
+        """Record the sales-collection result for this operator run."""
+
+        with self.database.session() as connection:
+            operator = connection.execute(
+                """
+                SELECT id
+                FROM operators
+                WHERE code = ?
+                """,
+                (operator_code,),
+            ).fetchone()
+
+            connection.execute(
+                """
+                INSERT INTO collection_logs (
+                    run_id,
+                    operator_id,
+                    collector_name,
+                    status,
+                    records_found,
+                    error_message,
+                    completed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                """,
+                (
+                    run_id,
+                    operator["id"] if operator else None,
+                    "sales_capture",
+                    status,
+                    records_found,
+                    "\n".join(errors)[:5000] if errors else None,
+                ),
+            )
+
+    def _collect_sales(
+        self,
+        collector,
+        screenings,
+        run_id,
+    ):
+        """
+        Collect seat maps and prices when supported by the collector.
+
+        Other operators without these methods remain unaffected.
+        """
+
+        summary = {
+            "seat_snapshots_saved": 0,
+            "price_snapshots_saved": 0,
+            "price_entries_saved": 0,
+            "gross_estimates_saved": 0,
+            "errors": [],
+        }
+
+        capture_seats = getattr(
+            collector,
+            "capture_seat_map",
+            None,
+        )
+
+        capture_prices = getattr(
+            collector,
+            "capture_ticket_prices",
+            None,
+        )
+
+        get_adult_price = getattr(
+            collector,
+            "get_standard_adult_price",
+            None,
+        )
+
+        if not callable(capture_seats) or not callable(capture_prices):
+            return summary
+
+        rate_limited = False
+
+        for index, item in enumerate(screenings):
+            screening_id = item["screening_id"]
+            show = item["show"]
+            source_id = str(show.source_screening_id)
+
+            print(
+                f"SALES_CAPTURE_STARTED: "
+                f"{source_id} "
+                f"({index + 1}/{len(screenings)})"
+            )
+
+            seat_result = None
+            price_result = None
+
+            try:
+                seat_result = capture_seats(source_id)
+
+                if seat_result.get("success"):
+                    self._save_seat_capture(
+                        screening_id,
+                        run_id,
+                        seat_result,
+                    )
+
+                    summary["seat_snapshots_saved"] += 1
+
+                else:
+                    reason = seat_result.get(
+                        "reason", "Unknown seat capture failure"
+                    )
+
+                    summary["errors"].append(
+                        f"{source_id} seat capture: {reason}"
+                    )
+
+                    if reason == "RATE_LIMIT":
+                        rate_limited = True
+
+                if rate_limited:
+                    print(
+                        "SALES_CAPTURE_STOPPED: "
+                        "Cineworld rate limit detected."
+                    )
+                    break
+
+                # Brief pause between the seat and price endpoints.
+                time.sleep(PRICE_REQUEST_GAP_SECONDS)
+
+                price_result = capture_prices(source_id)
+
+                if price_result.get("success"):
+                    _, saved_entries = self._save_price_capture(
+                        screening_id,
+                        run_id,
+                        price_result,
+                    )
+
+                    summary["price_snapshots_saved"] += 1
+                    summary["price_entries_saved"] += saved_entries
+
+                else:
+                    reason = price_result.get(
+                        "reason", "Unknown price capture failure"
+                    )
+
+                    summary["errors"].append(
+                        f"{source_id} price capture: {reason}"
+                    )
+
+                    if reason == "RATE_LIMIT":
+                        rate_limited = True
+
+                if (
+                    seat_result
+                    and seat_result.get("success")
+                    and price_result
+                    and price_result.get("success")
+                    and callable(get_adult_price)
+                ):
+                    adult_price = get_adult_price(price_result)
+
+                    saved = self._save_gross_estimate(
+                        screening_id=screening_id,
+                        run_id=run_id,
+                        sold_seats=seat_result.get("sold_seats", 0),
+                        adult_price=adult_price,
+                    )
+
+                    if saved:
+                        summary["gross_estimates_saved"] += 1
+                    else:
+                        summary["errors"].append(
+                            f"{source_id}: Adult price unavailable; "
+                            "gross estimate not calculated."
+                        )
+
+            except Exception as error:
+                message = (
+                    f"{source_id}: "
+                    f"{type(error).__name__}: {str(error)[:300]}"
+                )
+
+                summary["errors"].append(message)
+
+                print("SALES_CAPTURE_ERROR:", message)
+
+            print(
+                f"SALES_CAPTURE_COMPLETED: {source_id}"
+            )
+
+            if rate_limited:
+                print(
+                    "SALES_CAPTURE_STOPPED: "
+                    "No further screening requests will be sent."
+                )
+                break
+
+            # Conservative gap between successive seat-map requests.
+            if index < len(screenings) - 1:
+                time.sleep(SALES_REQUEST_GAP_SECONDS)
+
+        log_status = (
+            "completed"
+            if not summary["errors"]
+            else "partial"
+        )
+
+        records_found = (
+            summary["seat_snapshots_saved"]
+            + summary["price_snapshots_saved"]
+        )
+
+        self._record_sales_log(
+            run_id=run_id,
+            operator_code=collector.operator_code,
+            status=log_status,
+            records_found=records_found,
+            errors=summary["errors"],
+        )
+
+        return summary
+
     def run(self, collector, movie_id, start_date, end_date):
         movie = self.movies.get_movie(movie_id)
 
@@ -150,6 +625,15 @@ class CollectorRunner:
         result = None
         saved_cinemas = 0
         saved_screenings = 0
+        saved_screening_records = []
+        sales_summary = {
+            "seat_snapshots_saved": 0,
+            "price_snapshots_saved": 0,
+            "price_entries_saved": 0,
+            "gross_estimates_saved": 0,
+            "errors": [],
+        }
+
         status = "failed"
 
         try:
@@ -178,7 +662,7 @@ class CollectorRunner:
                 if cinema_id is None:
                     continue
 
-                _, created = self._save_screening(
+                screening_id, created = self._save_screening(
                     movie_id,
                     collector.operator_code,
                     show,
@@ -188,34 +672,11 @@ class CollectorRunner:
                 if created:
                     saved_screenings += 1
 
-            if result.success and not result.errors:
-                status = "completed"
-            elif result.success or result.venues or result.screenings:
-                status = "partial"
-            else:
-                status = "failed"
+                saved_screening_records.append({
+                    "screening_id": screening_id,
+                    "show": show,
+                })
 
-        except Exception:
-            status = "failed"
-            raise
-
-        finally:
-            try:
-                self.database.finish_tracking_run(
-                    run_id,
-                    status=status,
-                )
-            finally:
-                close = getattr(collector, "close", None)
-
-                if callable(close):
-                    close()
-
-        return {
-            "run_id": run_id,
-            "operator": collector.operator_code,
-            "status": status,
-            "venues_processed": saved_cinemas,
-            "screenings_added": saved_screenings,
-            "errors": result.errors if result else [],
-        }
+            # Sales capture happens only after screening IDs exist.
+            sales_summary = self._collect_sales(
+                c
