@@ -3,7 +3,7 @@ import json
 import re
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -461,7 +461,6 @@ class CineworldCollector(CinemaCollector):
 
             print(f"CINEWORLD_DATE_COMPLETED: {business_date}")
 
-            from datetime import timedelta
             current_date += timedelta(days=1)
 
         self.diagnostics["matching_showtimes"] = len(discovered)
@@ -642,17 +641,18 @@ class CineworldCollector(CinemaCollector):
                 }
 
             except Exception as error:
-                if attempt < MAX_REQUEST_ATTEMPTS - 1:
+                if attempt < 
+MAX_REQUEST_ATTEMPTS - 1:
                     time.sleep(RETRY_DELAYS[attempt])
                     continue
 
                 return {
                     "success": False,
                     "reason": (
-                        f"{type(error).__name__}: {str(error)[:200]}"
+                        f"{type(error).__name__}: "
+                        f"{str(error)[:200]}"
                     ),
-                    "showtime_id":
-str(showtime_id),
+                    "showtime_id": str(showtime_id),
                 }
 
         return {
@@ -674,8 +674,7 @@ str(showtime_id),
 
         candidates = []
 
-        for item in
-price_result.get("ticket_prices", []):
+        for item in price_result.get("ticket_prices", []):
             name = (
                 CineworldCollector._read_ticket_name(
                     item.get("name")
@@ -699,8 +698,7 @@ price_result.get("ticket_prices", []):
             if item.get("voucher_type_codes"):
                 continue
 
-            if
-item.get("restrictions"):
+            if item.get("restrictions"):
                 continue
 
             price = item.get("price_including_tax")
@@ -717,10 +715,8 @@ item.get("restrictions"):
 
     def close(self):
         """Close the underlying HTTP session."""
+
         session = getattr(self, "session", None)
 
         if session is not None:
             session.close()
-
-
-     
