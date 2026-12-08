@@ -25,6 +25,10 @@ class MovieShow:
     language: Optional[str] = None
     booking_url: Optional[str] = None
 
+    # Original metadata supplied by the cinema operator.
+    source_film_id: Optional[str] = None
+    source_movie_title: Optional[str] = None
+
 
 @dataclass
 class CollectionResult:
