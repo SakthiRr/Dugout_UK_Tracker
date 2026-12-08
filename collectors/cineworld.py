@@ -16,7 +16,10 @@ HOME_URL = "https://web.cineworld.co.uk/"
 API_BASE = "https://digital-api.cineworld.co.uk/ocapi/v1/"
 
 UK_TZ = ZoneInfo("Europe/London")
-REQUEST_TIMEOUT = 15
+
+REQUEST_TIMEOUT = 30
+MAX_REQUEST_ATTEMPTS = 3
+RETRY_DELAYS = (2, 5)
 
 LANGUAGE_KEYS = {
     "language",
@@ -29,7 +32,6 @@ LANGUAGE_KEYS = {
 
 
 def _read_language_value(value):
-    """Extract a readable language label from API language metadata."""
     if isinstance(value, str):
         return value.strip() or None
 
@@ -43,7 +45,6 @@ def _read_language_value(value):
 
 
 def extract_api_language(*objects):
-    """Read language metadata without relying on a fixed language list."""
     for obj in objects:
         if not isinstance(obj, dict):
             continue
@@ -63,12 +64,6 @@ def identify_movie_version(
     aliases=None,
     source_language=None,
 ):
-    """
-    Match an exact movie title or an exact title followed by a
-    parenthesised/square-bracketed version label.
-
-    No fixed language list and no unsafe substring matching.
-    """
     source_title = (source_title or "").strip()
     source_normalized = normalize_title(source_title)
 
@@ -84,14 +79,12 @@ def identify_movie_version(
     if not source_normalized or not targets:
         return None
 
-    # Exact title match.
     if source_normalized in targets:
         return {
             "matched": True,
             "language": source_language,
         }
 
-    # Match only a complete title with one trailing bracketed label.
     match = re.fullmatch(
         r"\s*(.*?)\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]\s*",
         source_title,
@@ -125,6 +118,7 @@ class CineworldCollector(CinemaCollector):
             "requests_attempted": 0,
             "requests_successful": 0,
             "requests_failed": 0,
+            "request_retries": 0,
             "showtimes_returned": 0,
             "matching_showtimes": 0,
             "film_titles": set(),
@@ -227,23 +221,73 @@ class CineworldCollector(CinemaCollector):
         while current_date <= end:
             business_date = current_date.isoformat()
 
-            print(
-                f"CINEWORLD_DATE_STARTED: {business_date}"
-            )
+            print(f"CINEWORLD_DATE_STARTED: {business_date}")
 
             for source_id, venue in venues_by_id.items():
                 cinema_id = source_id.zfill(3)
 
-                self.diagnostics["requests_attempted"] += 1
+                response = None
 
                 try:
-                    response = self.session.get(
-                        API_BASE
-                        + f"showtimes/by-business-date/{business_date}",
-                        params={"siteIds": cinema_id},
-                        headers=headers,
-                        timeout=REQUEST_TIMEOUT,
-                    )
+                    # Retry temporary network and server failures.
+                    for attempt in range(MAX_REQUEST_ATTEMPTS):
+                        self.diagnostics["requests_attempted"] += 1
+
+                        try:
+                            response = self.session.get(
+                                API_BASE
+                                + f"showtimes/by-business-date/{business_date}",
+                                params={"siteIds": cinema_id},
+                                headers=headers,
+                                timeout=REQUEST_TIMEOUT,
+                            )
+
+                        except Exception as request_error:
+                            if attempt == MAX_REQUEST_ATTEMPTS - 1:
+                                raise
+
+                            self.diagnostics["request_retries"] += 1
+
+                            delay = RETRY_DELAYS[attempt]
+
+                            print(
+                                f"CINEWORLD_RETRY: "
+                                f"{venue.name} ({cinema_id}) "
+                                f"{business_date} - "
+                                f"{type(request_error).__name__}; "
+                                f"attempt {attempt + 1}/"
+                                f"{MAX_REQUEST_ATTEMPTS}; "
+                                f"waiting {delay}s"
+                            )
+
+                            time.sleep(delay)
+                            continue
+
+                        status_code = response.status_code
+
+                        if (
+                            status_code == 429
+                            or status_code >= 500
+                        ) and attempt < MAX_REQUEST_ATTEMPTS - 1:
+
+                            self.diagnostics["request_retries"] += 1
+
+                            delay = RETRY_DELAYS[attempt]
+
+                            print(
+                                f"CINEWORLD_RETRY: "
+                                f"{venue.name} ({cinema_id}) "
+                                f"{business_date} - "
+                                f"HTTP {status_code}; "
+                                f"attempt {attempt + 1}/"
+                                f"{MAX_REQUEST_ATTEMPTS}; "
+                                f"waiting {delay}s"
+                            )
+
+                            time.sleep(delay)
+                            continue
+
+                        break
 
                     if response.status_code != 200:
                         self.diagnostics["requests_failed"] += 1
@@ -399,9 +443,7 @@ class CineworldCollector(CinemaCollector):
                 finally:
                     time.sleep(0.15)
 
-            print(
-                f"CINEWORLD_DATE_COMPLETED: {business_date}"
-            )
+            print(f"CINEWORLD_DATE_COMPLETED: {business_date}")
 
             current_date += timedelta(days=1)
 
