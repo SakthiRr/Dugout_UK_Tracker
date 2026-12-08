@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from collectors.base import CinemaVenue
-from collectors.cineworld import CineworldCollector
+from collectors.cineworld import CineworldCollectors
 
 
 class CineworldCollectorTests(unittest.TestCase):
