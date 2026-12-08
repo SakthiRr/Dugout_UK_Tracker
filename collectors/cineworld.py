@@ -1,4 +1,5 @@
 
+
 import json
 import time
 from datetime import datetime, timedelta
@@ -15,6 +16,7 @@ HOME_URL = "https://web.cineworld.co.uk/"
 API_BASE = "https://digital-api.cineworld.co.uk/ocapi/v1/"
 
 UK_TZ = ZoneInfo("Europe/London")
+REQUEST_TIMEOUT = 15
 
 
 class CineworldCollector(CinemaCollector):
@@ -33,7 +35,6 @@ class CineworldCollector(CinemaCollector):
             "showtimes_returned": 0,
             "matching_showtimes": 0,
             "film_titles": set(),
-            "candidate_film_count": 0,
             "candidate_film_metadata": {},
             "errors": [],
         }
@@ -42,7 +43,10 @@ class CineworldCollector(CinemaCollector):
         if self.headers:
             return self.headers
 
-        response = self.session.get(HOME_URL, timeout=30)
+        response = self.session.get(
+            HOME_URL,
+            timeout=REQUEST_TIMEOUT,
+        )
         response.raise_for_status()
 
         soup = BeautifulSoup(response.text, "html.parser")
@@ -70,7 +74,7 @@ class CineworldCollector(CinemaCollector):
         response = self.session.get(
             API_BASE + "sites",
             headers=headers,
-            timeout=30,
+            timeout=REQUEST_TIMEOUT,
         )
         response.raise_for_status()
 
@@ -93,13 +97,17 @@ class CineworldCollector(CinemaCollector):
 
         self._venues = venues
 
-        print(
-            f"CINEWORLD_VENUES_DISCOVERED: {len(venues)}"
-        )
+        print(f"CINEWORLD_VENUES_DISCOVERED: {len(venues)}")
 
         return venues
 
-    def discover_showtimes(self, movie_title, start_date, end_date):
+    def discover_showtimes(
+        self,
+        movie_title,
+        start_date,
+        end_date,
+        aliases=None,
+    ):
         headers = self._get_headers()
 
         if self._venues is None:
@@ -116,17 +124,28 @@ class CineworldCollector(CinemaCollector):
         if end < start:
             raise ValueError("End date cannot be before start date.")
 
+        targets = {target}
+
+        for alias in aliases or []:
+            normalized_alias = normalize_title(alias)
+
+            if normalized_alias:
+                targets.add(normalized_alias)
+
         venues_by_id = {
             venue.source_venue_id: venue
             for venue in self._venues
         }
 
         discovered = {}
-
         current_date = start
 
         while current_date <= end:
             business_date = current_date.isoformat()
+
+            print(
+                f"CINEWORLD_DATE_STARTED: {business_date}"
+            )
 
             for source_id, venue in venues_by_id.items():
                 cinema_id = source_id.zfill(3)
@@ -139,7 +158,7 @@ class CineworldCollector(CinemaCollector):
                         + f"showtimes/by-business-date/{business_date}",
                         params={"siteIds": cinema_id},
                         headers=headers,
-                        timeout=30,
+                        timeout=REQUEST_TIMEOUT,
                     )
 
                     if response.status_code != 200:
@@ -147,19 +166,17 @@ class CineworldCollector(CinemaCollector):
 
                         error = (
                             f"{venue.name} ({cinema_id}) "
-                            f"{business_date}: HTTP {response.status_code}"
+                            f"{business_date}: "
+                            f"HTTP {response.status_code}"
                         )
 
                         self.diagnostics["errors"].append(error)
                         print("CINEWORLD_REQUEST_FAILED:", error)
-
-                        time.sleep(0.15)
                         continue
 
                     self.diagnostics["requests_successful"] += 1
 
                     payload = response.json()
-
                     related_data = payload.get("relatedData", {})
                     films = related_data.get("films", [])
 
@@ -175,31 +192,35 @@ class CineworldCollector(CinemaCollector):
                         if title:
                             self.diagnostics["film_titles"].add(title)
 
-                            normalized_film_title = normalize_title(title)
+                            normalized_title = normalize_title(title)
 
-                            # Temporary diagnostic:
-                            # Capture complete metadata for film titles
-                            # containing the requested movie title.
-                            if target in normalized_film_title:
-                                key = str(film_id) if film_id is not None else title
+                            # Temporary metadata collection only.
+                            # No automatic language-version matching yet.
+                            if any(
+                                candidate in normalized_title
+                                for candidate in targets
+                            ):
+                                key = (
+                                    str(film_id)
+                                    if film_id is not None
+                                    else title
+                                )
 
-                                if key not in self.diagnostics[
+                                self.diagnostics[
                                     "candidate_film_metadata"
-                                ]:
-                                    self.diagnostics[
-                                        "candidate_film_metadata"
-                                    ][key] = film
+                                ][key] = film
 
                     showtimes = payload.get("showtimes", [])
 
-                    self.diagnostics["showtimes_returned"] += len(showtimes)
+                    self.diagnostics["showtimes_returned"] += len(
+                        showtimes
+                    )
 
                     for show in showtimes:
                         film_id = show.get("filmId")
                         film_name = film_titles.get(str(film_id), "")
 
-                        # Existing exact-title matching remains unchanged.
-                        if normalize_title(film_name) != target:
+                        if normalize_title(film_name) not in targets:
                             continue
 
                         show_id = show.get("id")
@@ -214,11 +235,13 @@ class CineworldCollector(CinemaCollector):
                             starts_at.replace("Z", "+00:00")
                         ).astimezone(UK_TZ)
 
-                        discovered[show_id] = MovieShow(
+                        discovered[str(show_id)] = MovieShow(
                             source_screening_id=str(show_id),
                             source_venue_id=source_id,
                             movie_title=film_name,
-                            screening_date=start_datetime.date().isoformat(),
+                            screening_date=(
+                                start_datetime.date().isoformat()
+                            ),
                             start_time=start_datetime.strftime("%H:%M"),
                             booking_url=(
                                 "https://web.cineworld.co.uk/order/showtimes/"
@@ -227,21 +250,29 @@ class CineworldCollector(CinemaCollector):
                             ),
                         )
 
-                    time.sleep(0.15)
-
                 except Exception as error:
                     self.diagnostics["requests_failed"] += 1
 
                     error_message = (
                         f"{venue.name} ({cinema_id}) "
                         f"{business_date}: "
-                        f"{type(error).__name__}: {str(error)[:300]}"
+                        f"{type(error).__name__}: "
+                        f"{str(error)[:300]}"
                     )
 
                     self.diagnostics["errors"].append(error_message)
-                    print("CINEWORLD_REQUEST_ERROR:", error_message)
 
+                    print(
+                        "CINEWORLD_REQUEST_ERROR:",
+                        error_message,
+                    )
+
+                finally:
                     time.sleep(0.15)
+
+            print(
+                f"CINEWORLD_DATE_COMPLETED: {business_date}"
+            )
 
             current_date += timedelta(days=1)
 
@@ -249,13 +280,13 @@ class CineworldCollector(CinemaCollector):
 
         metadata = self.diagnostics["candidate_film_metadata"]
 
-        self.diagnostics["candidate_film_count"] = len(metadata)
-
         diagnostic_output = dict(self.diagnostics)
 
         diagnostic_output["film_titles"] = sorted(
             diagnostic_output["film_titles"]
-        )[:50]
+        )[:100]
+
+        diagnostic_output["candidate_film_count"] = len(metadata)
 
         diagnostic_output["candidate_film_metadata"] = list(
             metadata.values()
@@ -263,7 +294,7 @@ class CineworldCollector(CinemaCollector):
 
         print(
             "CINEWORLD_DIAGNOSTICS:",
-            json.dumps(diagnostic_output, ensure_ascii=False)
+            json.dumps(diagnostic_output, ensure_ascii=False),
         )
 
         return list(discovered.values())
