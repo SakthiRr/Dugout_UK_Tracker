@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
-from curl_cffi import requestss
+from curl_cffi import requests
 
 from collectors.base import CinemaCollector, CinemaVenue, MovieShow
 from tracker.movies import normalize_title
