@@ -3,7 +3,7 @@ import json
 import re
 import time
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -22,6 +22,7 @@ REQUEST_TIMEOUT = 30
 MAX_REQUEST_ATTEMPTS = 3
 RETRY_DELAYS = (2, 5)
 
+
 LANGUAGE_KEYS = {
     "language",
     "languagename",
@@ -39,6 +40,7 @@ def _read_language_value(value):
     if isinstance(value, dict):
         for key in ("text", "name", "label", "value", "code"):
             result = value.get(key)
+
             if isinstance(result, str) and result.strip():
                 return result.strip()
 
@@ -51,7 +53,9 @@ def extract_api_language(*objects):
             continue
 
         for key, value in obj.items():
-            if key.casefold().replace("_", "") in LANGUAGE_KEYS:
+            normalized_key = key.casefold().replace("_", "")
+
+            if normalized_key in LANGUAGE_KEYS:
                 language = _read_language_value(value)
 
                 if language:
@@ -148,7 +152,9 @@ class CineworldCollector(CinemaCollector):
 
         data = json.loads(script.string or script.get_text())
 
-        token = data["props"]["pageProps"]["environment"]["gasToken"]
+        token = (
+            data["props"]["pageProps"]["environment"]["gasToken"]
+        )
 
         self.headers = {
             "Authorization": f"Bearer {token}",
@@ -179,6 +185,7 @@ class CineworldCollector(CinemaCollector):
                 continue
 
             name_data = site.get("name", {})
+
             name = (
                 name_data.get("text", "Unknown")
                 if isinstance(name_data, dict)
@@ -234,7 +241,6 @@ class CineworldCollector(CinemaCollector):
 
             for source_id, venue in venues_by_id.items():
                 cinema_id = source_id.zfill(3)
-
                 response = None
 
                 try:
@@ -255,7 +261,6 @@ class CineworldCollector(CinemaCollector):
                                 raise
 
                             self.diagnostics["request_retries"] += 1
-
                             delay = RETRY_DELAYS[attempt]
 
                             print(
@@ -263,8 +268,6 @@ class CineworldCollector(CinemaCollector):
                                 f"{venue.name} ({cinema_id}) "
                                 f"{business_date} - "
                                 f"{type(request_error).__name__}; "
-                                f"attempt {attempt + 1}/"
-                                f"{MAX_REQUEST_ATTEMPTS}; "
                                 f"waiting {delay}s"
                             )
 
@@ -274,12 +277,10 @@ class CineworldCollector(CinemaCollector):
                         status_code = response.status_code
 
                         if (
-                            status_code == 429
-                            or status_code >= 500
+                            status_code == 429 or status_code >= 500
                         ) and attempt < MAX_REQUEST_ATTEMPTS - 1:
 
                             self.diagnostics["request_retries"] += 1
-
                             delay = RETRY_DELAYS[attempt]
 
                             print(
@@ -287,8 +288,6 @@ class CineworldCollector(CinemaCollector):
                                 f"{venue.name} ({cinema_id}) "
                                 f"{business_date} - "
                                 f"HTTP {status_code}; "
-                                f"attempt {attempt + 1}/"
-                                f"{MAX_REQUEST_ATTEMPTS}; "
                                 f"waiting {delay}s"
                             )
 
@@ -307,7 +306,6 @@ class CineworldCollector(CinemaCollector):
                         )
 
                         self.diagnostics["errors"].append(error)
-
                         print("CINEWORLD_REQUEST_FAILED:", error)
                         continue
 
@@ -321,8 +319,8 @@ class CineworldCollector(CinemaCollector):
 
                     for film in films:
                         film_id = film.get("id")
-
                         title_data = film.get("title", {})
+
                         title = (
                             title_data.get("text", "")
                             if isinstance(title_data, dict)
@@ -353,7 +351,6 @@ class CineworldCollector(CinemaCollector):
                         )
 
                         film_metadata[key] = film
-
                         self.diagnostics[
                             "candidate_film_metadata"
                         ][key] = film
@@ -379,6 +376,7 @@ class CineworldCollector(CinemaCollector):
                             continue
 
                         source_title_data = film.get("title", {})
+
                         source_title = (
                             source_title_data.get("text", "")
                             if isinstance(source_title_data, dict)
@@ -401,12 +399,11 @@ class CineworldCollector(CinemaCollector):
                             continue
 
                         language = match["language"]
-
                         show_id = show.get("id")
 
-                        starts_at = show.get(
-                            "schedule", {}
-                        ).get("startsAt")
+                        starts_at = (
+                            show.get("schedule", {}).get("startsAt")
+                        )
 
                         if not show_id or not starts_at:
                             continue
@@ -464,6 +461,7 @@ class CineworldCollector(CinemaCollector):
 
             print(f"CINEWORLD_DATE_COMPLETED: {business_date}")
 
+            from datetime import timedelta
             current_date += timedelta(days=1)
 
         self.diagnostics["matching_showtimes"] = len(discovered)
@@ -495,7 +493,6 @@ class CineworldCollector(CinemaCollector):
 
     @staticmethod
     def _money_to_number(value):
-        """Convert a Cineworld money value to a numeric GBP amount."""
         if value is None:
             return None
 
@@ -654,32 +651,38 @@ class CineworldCollector(CinemaCollector):
                     "reason": (
                         f"{type(error).__name__}: {str(error)[:200]}"
                     ),
-                    "showtime_id": str(showtime_id),
+                    "showtime_id":
+str(showtime_id),
                 }
 
         return {
             "success": False,
-            "reason":
-"MAX_RETRIES_EXCEEDED",
+            "reason": "MAX_RETRIES_EXCEEDED",
             "showtime_id": str(showtime_id),
         }
 
     @staticmethod
     def get_standard_adult_price(price_result):
         """
-        Return the unrestricted default Adult ticket price.
+        Return the unrestricted default Adult ticket face price.
 
-        This is a price proxy for gross estimation, not verified revenue.
+        This is a gross-estimation proxy, not verified ticket revenue.
         """
 
-        if not price_result or not
-price_result.get("success"):
+        if not price_result or not price_result.get("success"):
             return None
 
         candidates = []
 
-        for item in price_result.get("ticket_prices", []):
-            name = (item.get("name") or "").strip().casefold()
+        for item in
+price_result.get("ticket_prices", []):
+            name = (
+                CineworldCollector._read_ticket_name(
+                    item.get("name")
+                )
+                .strip()
+                .casefold()
+            )
 
             if name != "adult":
                 continue
@@ -687,8 +690,7 @@ price_result.get("success"):
             if item.get("is_default") is not True:
                 continue
 
-            if
-item.get("restricted_to_members") is True:
+            if item.get("restricted_to_members") is True:
                 continue
 
             if item.get("third_party_member_scheme_id"):
@@ -697,21 +699,28 @@ item.get("restricted_to_members") is True:
             if item.get("voucher_type_codes"):
                 continue
 
-            restrictions = item.get("restrictions") or []
-
-            if restrictions:
+            if
+item.get("restrictions"):
                 continue
 
-            price =
-item.get("price_including_tax")
+            price = item.get("price_including_tax")
 
-            if price is None or price <= 0:
+            if not isinstance(price, (int, float)):
                 continue
 
-            candidates.append(price)
+            if price <= 0:
+                continue
+
+            candidates.append(float(price))
 
         return min(candidates) if candidates else None
 
     def close(self):
-        self.session.close()
+        """Close the underlying HTTP session."""
+        session = getattr(self, "session", None)
 
+        if session is not None:
+            session.close()
+
+
+     
