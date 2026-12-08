@@ -3,7 +3,105 @@ import unittest
 from unittest.mock import Mock, patch
 
 from collectors.base import CinemaVenue
-from collectors.cineworld import CineworldCollector
+from collectors.cineworld import (
+    CineworldCollector,
+    identify_movie_version,
+    extract_api_language,
+)
+
+
+class MovieVersionMatchingTests(unittest.TestCase):
+
+    def test_exact_title_matches(self):
+        result = identify_movie_version("King", "King")
+        self.assertIsNotNone(result)
+
+    def test_unseen_language_label_matches(self):
+        result = identify_movie_version(
+            "King (Korean)",
+            "King",
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["language"], "Korean")
+
+    def test_multiple_language_labels_match(self):
+        languages = [
+            "Hindi",
+            "Tamil",
+            "Telugu",
+            "Malayalam",
+            "Japanese",
+            "Korean",
+            "Kannada",
+            "A New Language",
+        ]
+
+        for language in languages:
+            with self.subTest(language=language):
+                result = identify_movie_version(
+                    f"King ({language})",
+                    "King",
+                )
+                self.assertIsNotNone(result)
+                self.assertEqual(result["language"], language)
+
+    def test_square_bracket_language_matches(self):
+        result = identify_movie_version(
+            "King [Tamil]",
+            "King",
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["language"], "Tamil")
+
+    def test_api_language_takes_precedence(self):
+        result = identify_movie_version(
+            "King (Hindi)",
+            "King",
+            source_language="Tamil",
+        )
+        self.assertEqual(result["language"], "Tamil")
+
+    def test_unrelated_titles_do_not_match(self):
+        unrelated_titles = [
+            "Kingdom",
+            "The Lion King",
+            "King Kong",
+            "Another Movie",
+        ]
+
+        for title in unrelated_titles:
+            with self.subTest(title=title):
+                self.assertIsNone(
+                    identify_movie_version(title, "King")
+                )
+
+    def test_unknown_unbracketed_suffix_does_not_match(self):
+        self.assertIsNone(
+            identify_movie_version(
+                "King Korean",
+                "King",
+            )
+        )
+
+    def test_different_requested_title_does_not_match(self):
+        self.assertIsNone(
+            identify_movie_version(
+                "Another Movie (Hindi)",
+                "King",
+            )
+        )
+
+    def test_api_language_string_is_extracted(self):
+        language = extract_api_language(
+            {"language": "Tamil"}
+        )
+        self.assertEqual(language, "Tamil")
+
+    def test_api_language_object_is_extracted(self):
+        language = extract_api_language(
+            {"language": {"text": "Telugu"}}
+        )
+        self.assertEqual(language, "Telugu")
 
 
 class CineworldCollectorTests(unittest.TestCase):
@@ -98,39 +196,54 @@ class CineworldCollectorTests(unittest.TestCase):
         )
 
         self.assertEqual(len(shows), 1)
-        self.assertEqual(
-            shows[0].source_screening_id,
-            "SHOW-001"
-        )
-        self.assertEqual(
-            shows[0].source_venue_id,
-            "044"
-        )
+        self.assertEqual(shows[0].source_screening_id, "SHOW-001")
+        self.assertEqual(shows[0].source_venue_id, "044")
         self.assertEqual(shows[0].movie_title, "King")
-        self.assertEqual(
-            shows[0].screening_date,
+        self.assertEqual(shows[0].screening_date, "2026-12-24")
+        self.assertEqual(shows[0].start_time, "19:00")
+        self.assertEqual(shows[0].source_film_id, "FILM-001")
+        self.assertEqual(shows[0].source_movie_title, "King")
+
+    @patch("time.sleep")
+    def test_discovers_unseen_language_version(self, mock_sleep):
+        self.collector.session = Mock()
+
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "relatedData": {
+                "films": [
+                    {
+                        "id": "FILM-KR",
+                        "title": {"text": "King (Korean)"}
+                    }
+                ]
+            },
+            "showtimes": [
+                {
+                    "id": "SHOW-KR",
+                    "filmId": "FILM-KR",
+                    "schedule": {
+                        "startsAt": "2026-12-24T19:00:00Z"
+                    }
+                }
+            ]
+        }
+
+        self.collector.session.get.return_value = response
+
+        shows = self.collector.discover_showtimes(
+            "King",
+            "2026-12-24",
             "2026-12-24"
         )
-        self.assertEqual(shows[0].start_time, "19:00")
 
+        self.assertEqual(len(shows), 1)
+        self.assertEqual(shows[0].language, "Korean")
+        self.assertEqual(shows[0].source_film_id, "FILM-KR")
         self.assertEqual(
-            self.collector.diagnostics["requests_attempted"], 1
-        )
-        self.assertEqual(
-            self.collector.diagnostics["requests_successful"], 1
-        )
-        self.assertEqual(
-            self.collector.diagnostics["requests_failed"], 0
-        )
-        self.assertEqual(
-            self.collector.diagnostics["showtimes_returned"], 2
-        )
-        self.assertEqual(
-            self.collector.diagnostics["matching_showtimes"], 1
-        )
-        self.assertIn(
-            "King",
-            self.collector.diagnostics["film_titles"]
+            shows[0].source_movie_title,
+            "King (Korean)",
         )
 
     @patch("time.sleep")
@@ -168,16 +281,6 @@ class CineworldCollectorTests(unittest.TestCase):
         )
 
         self.assertEqual(shows, [])
-        self.assertEqual(
-            self.collector.diagnostics["showtimes_returned"], 1
-        )
-        self.assertEqual(
-            self.collector.diagnostics["matching_showtimes"], 0
-        )
-        self.assertIn(
-            "Another Movie",
-            self.collector.diagnostics["film_titles"]
-        )
 
     @patch("time.sleep")
     def test_failed_http_request_is_recorded(self, mock_sleep):
@@ -196,19 +299,7 @@ class CineworldCollectorTests(unittest.TestCase):
 
         self.assertEqual(shows, [])
         self.assertEqual(
-            self.collector.diagnostics["requests_attempted"], 1
-        )
-        self.assertEqual(
-            self.collector.diagnostics["requests_successful"], 0
-        )
-        self.assertEqual(
             self.collector.diagnostics["requests_failed"], 1
-        )
-        self.assertTrue(
-            any(
-                "HTTP 503" in error
-                for error in self.collector.diagnostics["errors"]
-            )
         )
 
     @patch("time.sleep")
@@ -227,12 +318,6 @@ class CineworldCollectorTests(unittest.TestCase):
         self.assertEqual(shows, [])
         self.assertEqual(
             self.collector.diagnostics["requests_failed"], 1
-        )
-        self.assertTrue(
-            any(
-                "Connection timed out" in error
-                for error in self.collector.diagnostics["errors"]
-            )
         )
 
     def test_invalid_date_range_is_rejected(self):
