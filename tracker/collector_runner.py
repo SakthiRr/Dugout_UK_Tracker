@@ -54,10 +54,7 @@ class CollectorRunner:
                 WHERE o.code = ?
                   AND ss.source_screening_id = ?
                 """,
-                (
-                    operator_code,
-                    show.source_screening_id,
-                ),
+                (operator_code, show.source_screening_id),
             ).fetchone()
 
         if existing:
@@ -85,7 +82,9 @@ class CollectorRunner:
         movie = self.movies.get_movie(movie_id)
 
         if not movie:
-            raise ValueError("Movie is not registered in the database.")
+            raise ValueError(
+                "Movie is not registered in the database."
+            )
 
         run_id = self.database.create_tracking_run(
             run_type="manual",
@@ -108,9 +107,6 @@ class CollectorRunner:
                 end_date,
             )
 
-            if result.errors:
-                status = "partial"
-
             venue_map = {}
 
             for venue in result.venues:
@@ -118,11 +114,14 @@ class CollectorRunner:
                     collector.operator_code,
                     venue,
                 )
+
                 venue_map[venue.source_venue_id] = cinema_id
                 saved_cinemas += 1
 
             for show in result.screenings:
-                cinema_id = venue_map.get(show.source_venue_id)
+                cinema_id = venue_map.get(
+                    show.source_venue_id
+                )
 
                 if cinema_id is None:
                     continue
@@ -140,8 +139,15 @@ class CollectorRunner:
             if result.success and not result.errors:
                 status = "completed"
 
-            elif result.success or result.screenings or result.venues:
+            elif (
+                result.success
+                or result.venues
+                or result.screenings
+            ):
                 status = "partial"
+
+            else:
+                status = "failed"
 
         except Exception:
             status = "failed"
@@ -155,6 +161,7 @@ class CollectorRunner:
                 )
             finally:
                 close = getattr(collector, "close", None)
+
                 if callable(close):
                     close()
 
