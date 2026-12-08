@@ -33,6 +33,8 @@ class CineworldCollector(CinemaCollector):
             "showtimes_returned": 0,
             "matching_showtimes": 0,
             "film_titles": set(),
+            "candidate_film_count": 0,
+            "candidate_film_metadata": {},
             "errors": [],
         }
 
@@ -173,6 +175,21 @@ class CineworldCollector(CinemaCollector):
                         if title:
                             self.diagnostics["film_titles"].add(title)
 
+                            normalized_film_title = normalize_title(title)
+
+                            # Temporary diagnostic:
+                            # Capture complete metadata for film titles
+                            # containing the requested movie title.
+                            if target in normalized_film_title:
+                                key = str(film_id) if film_id is not None else title
+
+                                if key not in self.diagnostics[
+                                    "candidate_film_metadata"
+                                ]:
+                                    self.diagnostics[
+                                        "candidate_film_metadata"
+                                    ][key] = film
+
                     showtimes = payload.get("showtimes", [])
 
                     self.diagnostics["showtimes_returned"] += len(showtimes)
@@ -181,6 +198,7 @@ class CineworldCollector(CinemaCollector):
                         film_id = show.get("filmId")
                         film_name = film_titles.get(str(film_id), "")
 
+                        # Existing exact-title matching remains unchanged.
                         if normalize_title(film_name) != target:
                             continue
 
@@ -229,10 +247,19 @@ class CineworldCollector(CinemaCollector):
 
         self.diagnostics["matching_showtimes"] = len(discovered)
 
+        metadata = self.diagnostics["candidate_film_metadata"]
+
+        self.diagnostics["candidate_film_count"] = len(metadata)
+
         diagnostic_output = dict(self.diagnostics)
+
         diagnostic_output["film_titles"] = sorted(
             diagnostic_output["film_titles"]
         )[:50]
+
+        diagnostic_output["candidate_film_metadata"] = list(
+            metadata.values()
+        )[:30]
 
         print(
             "CINEWORLD_DIAGNOSTICS:",
