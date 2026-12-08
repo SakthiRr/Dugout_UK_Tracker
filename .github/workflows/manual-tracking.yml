@@ -25,19 +25,24 @@ on:
           - cineworld
 
       start_date:
-        description: "Tracking start date (YYYY-MM-DD)"
+        description: "Selected screening start date (YYYY-MM-DD)"
         required: true
         default: "2026-12-20"
         type: string
 
       end_date:
-        description: "Tracking end date (YYYY-MM-DD)"
+        description: "Selected screening end date (YYYY-MM-DD)"
         required: true
         default: "2026-12-24"
         type: string
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: universal-uk-tracker-database
+  cancel-in-progress: false
 
 jobs:
   manual-tracking:
@@ -50,6 +55,7 @@ jobs:
       OPERATOR: ${{ inputs.operator }}
       START_DATE: ${{ inputs.start_date }}
       END_DATE: ${{ inputs.end_date }}
+      GH_TOKEN: ${{ github.token }}
 
     steps:
       - name: Checkout repository
@@ -65,15 +71,52 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Restore previous tracking database
+        id: restore
+        shell: bash
+        run: |
+          mkdir -p data
+
+          PREVIOUS_RUN_ID=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/manual-tracking.yml/runs?status=success&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')
+
+          if [ -n "$PREVIOUS_RUN_ID" ]; then
+            echo "Previous successful run: $PREVIOUS_RUN_ID"
+
+            gh run download "$PREVIOUS_RUN_ID" \
+              --name universal-uk-tracker-database \
+              --dir data \
+              --repo "$GITHUB_REPOSITORY"
+
+            if [ ! -f data/tracker.db ]; then
+              echo "ERROR: Previous database artifact was not restored."
+              exit 1
+            fi
+
+            echo "Previous tracking database restored."
+          else
+            echo "No previous successful tracking run found."
+            echo "A new database will be created."
+          fi
+
       - name: Initialise database
         run: |
           python -m tracker.cli --database data/tracker.db init
 
-      - name: Register movie
+      - name: Register movie if not already registered
+        shell: bash
         run: |
-          python -m tracker.cli --database data/tracker.db add-movie \
-            --title "$MOVIE_TITLE" \
-            --release-date "$RELEASE_DATE"
+          if python -m tracker.cli \
+            --database data/tracker.db movies \
+            | grep -Fq "| $MOVIE_TITLE |"; then
+            echo "Movie already registered: $MOVIE_TITLE"
+          else
+            python -m tracker.cli \
+              --database data/tracker.db add-movie \
+              --title "$MOVIE_TITLE" \
+              --release-date "$RELEASE_DATE"
+          fi
 
       - name: Run cinema tracking
         run: |
@@ -83,11 +126,18 @@ jobs:
             --start-date "$START_DATE" \
             --end-date "$END_DATE"
 
+      - name: Checkpoint SQLite database
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          if [ -f data/tracker.db ]; then
+            python -c "import sqlite3; c=sqlite3.connect('data/tracker.db'); print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()); c.close()"
+          fi
+
       - name: Upload tracking database
-        if: always()
+        if: always() && steps.restore.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: universal-uk-tracker-database
           path: data/tracker.db
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
