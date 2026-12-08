@@ -39,14 +39,17 @@ class CollectorRunnerTests(unittest.TestCase):
 
         self.movie_id = MovieManager(
             self.database
-        ).add_movie("King", release_date="2026-12-24")
+        ).add_movie(
+            "King",
+            release_date="2026-12-24",
+        )
 
         self.runner = CollectorRunner(self.database)
 
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def make_result(self):
+    def make_result(self, booking_url=None):
         venue = CinemaVenue(
             source_venue_id="044",
             name="Broad Street",
@@ -61,7 +64,10 @@ class CollectorRunnerTests(unittest.TestCase):
             start_time="19:00",
             format="2D",
             language="Hindi",
-            booking_url="https://example.com/booking",
+            booking_url=(
+                booking_url
+                or "https://example.com/booking"
+            ),
         )
 
         return CollectionResult(
@@ -77,6 +83,24 @@ class CollectorRunnerTests(unittest.TestCase):
             return connection.execute(
                 f"SELECT COUNT(*) FROM {table}"
             ).fetchone()[0]
+
+    def get_screening_source(self):
+        with self.database.session() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    ss.first_seen_at,
+                    ss.last_seen_at,
+                    ss.source_url,
+                    ss.screening_id
+                FROM screening_sources ss
+                JOIN operators o ON o.id = ss.operator_id
+                WHERE o.code = 'cineworld'
+                  AND ss.source_screening_id = 'SHOW-001'
+                """
+            ).fetchone()
+
+            return dict(row) if row else None
 
     def test_successful_collection_saves_venue_and_screening(self):
         collector = FakeCollector(self.make_result())
@@ -123,6 +147,75 @@ class CollectorRunnerTests(unittest.TestCase):
         self.assertEqual(self.count_rows("screenings"), 1)
         self.assertEqual(self.count_rows("screening_sources"), 1)
 
+    def test_existing_listing_preserves_first_seen_and_updates_last_seen(self):
+        first_collector = FakeCollector(self.make_result())
+
+        self.runner.run(
+            first_collector,
+            self.movie_id,
+            "2026-12-24",
+            "2026-12-24",
+        )
+
+        original = self.get_screening_source()
+        self.assertIsNotNone(original)
+
+        # Set known historical timestamps so the test does not
+        # depend on how quickly the second run executes.
+        historical_first_seen = "2020-01-01 00:00:00"
+        historical_last_seen = "2020-01-02 00:00:00"
+
+        with self.database.session() as connection:
+            connection.execute(
+                """
+                UPDATE screening_sources
+                SET first_seen_at = ?,
+                    last_seen_at = ?
+                WHERE screening_id = ?
+                """,
+                (
+                    historical_first_seen,
+                    historical_last_seen,
+                    original["screening_id"],
+                ),
+            )
+
+        second_collector = FakeCollector(
+            self.make_result(
+                booking_url="https://example.com/updated-booking"
+            )
+        )
+
+        result = self.runner.run(
+            second_collector,
+            self.movie_id,
+            "2026-12-24",
+            "2026-12-24",
+        )
+
+        updated = self.get_screening_source()
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["screenings_added"], 0)
+
+        self.assertEqual(
+            updated["first_seen_at"],
+            historical_first_seen,
+        )
+
+        self.assertNotEqual(
+            updated["last_seen_at"],
+            historical_last_seen,
+        )
+
+        self.assertEqual(
+            updated["source_url"],
+            "https://example.com/updated-booking",
+        )
+
+        self.assertEqual(self.count_rows("screenings"), 1)
+        self.assertEqual(self.count_rows("screening_sources"), 1)
+
     def test_failed_collection_is_recorded(self):
         failed_result = CollectionResult(
             operator_code="cineworld",
@@ -158,7 +251,9 @@ class CollectorRunnerTests(unittest.TestCase):
     def test_partial_collection_is_recorded(self):
         partial_result = self.make_result()
         partial_result.success = False
-        partial_result.errors = ["One venue could not be collected"]
+        partial_result.errors = [
+            "One venue could not be collected"
+        ]
 
         collector = FakeCollector(partial_result)
 
