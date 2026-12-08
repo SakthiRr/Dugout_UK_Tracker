@@ -3,15 +3,31 @@ from tracker.cinemas import CinemaManager
 from tracker.screenings import ScreeningManager
 from tracker.database import Database
 from tracker.movies import MovieManager
+from tracker.operator_registry import create_default_registry
 
 
 class CollectorRunner:
-
-    def __init__(self, database=None):
+    def __init__(self, database=None, registry=None):
         self.database = database or Database()
         self.cinemas = CinemaManager(self.database)
         self.screenings = ScreeningManager(self.database)
         self.movies = MovieManager(self.database)
+        self.registry = registry or create_default_registry()
+
+    def run_operator(self, operator_code, movie_id, start_date, end_date):
+        """Create and run the registered collector for an operator."""
+        collector = self.registry.create(operator_code)
+
+        return self.run(
+            collector=collector,
+            movie_id=movie_id,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+    def registered_operators(self):
+        """Return the operator codes with available collectors."""
+        return self.registry.registered_operators()
 
     def _get_or_create_cinema(self, operator_code, venue):
         with self.database.session() as connection:
@@ -51,8 +67,7 @@ class CollectorRunner:
                 SELECT ss.screening_id
                 FROM screening_sources ss
                 JOIN operators o ON o.id = ss.operator_id
-                WHERE o.code = ?
-                  AND ss.source_screening_id = ?
+                WHERE o.code = ? AND ss.source_screening_id = ?
                 """,
                 (operator_code, show.source_screening_id),
             ).fetchone()
@@ -119,9 +134,7 @@ class CollectorRunner:
                 saved_cinemas += 1
 
             for show in result.screenings:
-                cinema_id = venue_map.get(
-                    show.source_venue_id
-                )
+                cinema_id = venue_map.get(show.source_venue_id)
 
                 if cinema_id is None:
                     continue
@@ -138,14 +151,8 @@ class CollectorRunner:
 
             if result.success and not result.errors:
                 status = "completed"
-
-            elif (
-                result.success
-                or result.venues
-                or result.screenings
-            ):
+            elif result.success or result.venues or result.screenings:
                 status = "partial"
-
             else:
                 status = "failed"
 
