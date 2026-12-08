@@ -55,7 +55,45 @@ class Database:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(schema)
 
+        self.apply_migrations()
         self.seed_operators()
+
+    def apply_migrations(self):
+        """
+        Safely add source film metadata to existing databases.
+        Existing records and columns are preserved.
+        """
+        with self.session() as connection:
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(screening_sources)"
+                ).fetchall()
+            }
+
+            if "source_film_id" not in columns:
+                connection.execute(
+                    """
+                    ALTER TABLE screening_sources
+                    ADD COLUMN source_film_id TEXT
+                    """
+                )
+
+            if "source_movie_title" not in columns:
+                connection.execute(
+                    """
+                    ALTER TABLE screening_sources
+                    ADD COLUMN source_movie_title TEXT
+                    """
+                )
+
+            connection.execute(
+                """
+                INSERT INTO schema_migrations (version)
+                VALUES (1)
+                ON CONFLICT(version) DO NOTHING
+                """
+            )
 
     def seed_operators(self):
         with self.session() as connection:
@@ -118,10 +156,23 @@ class Database:
                 "PRAGMA foreign_key_check"
             ).fetchall()
 
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(screening_sources)"
+                ).fetchall()
+            }
+
             return {
                 "database": str(self.db_path),
                 "integrity": integrity,
                 "foreign_key_errors": len(foreign_keys),
+                "source_film_id_column": (
+                    "source_film_id" in columns
+                ),
+                "source_movie_title_column": (
+                    "source_movie_title" in columns
+                ),
             }
 
     def backup(self, destination):
@@ -143,4 +194,5 @@ if __name__ == "__main__":
     for operator in database.get_operators():
         print(f"- {operator['name']} ({operator['code']})")
 
+    print("Database verification:")
     print(database.get_database_info())
