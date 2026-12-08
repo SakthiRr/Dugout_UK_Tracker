@@ -2,7 +2,7 @@
 import json
 import time
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInf
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests
