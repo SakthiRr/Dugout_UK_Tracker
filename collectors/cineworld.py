@@ -1,6 +1,6 @@
 
-
 import json
+import re
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -17,6 +17,99 @@ API_BASE = "https://digital-api.cineworld.co.uk/ocapi/v1/"
 
 UK_TZ = ZoneInfo("Europe/London")
 REQUEST_TIMEOUT = 15
+
+LANGUAGE_KEYS = {
+    "language",
+    "languagename",
+    "languagecode",
+    "audiolanguage",
+    "spokenlanguage",
+    "filmlanguage",
+}
+
+
+def _read_language_value(value):
+    """Extract a readable language label from API language metadata."""
+    if isinstance(value, str):
+        return value.strip() or None
+
+    if isinstance(value, dict):
+        for key in ("text", "name", "label", "value", "code"):
+            result = value.get(key)
+            if isinstance(result, str) and result.strip():
+                return result.strip()
+
+    return None
+
+
+def extract_api_language(*objects):
+    """Read language metadata without relying on a fixed language list."""
+    for obj in objects:
+        if not isinstance(obj, dict):
+            continue
+
+        for key, value in obj.items():
+            if key.casefold().replace("_", "") in LANGUAGE_KEYS:
+                language = _read_language_value(value)
+                if language:
+                    return language
+
+    return None
+
+
+def identify_movie_version(
+    source_title,
+    requested_title,
+    aliases=None,
+    source_language=None,
+):
+    """
+    Match an exact movie title or an exact title followed by a
+    parenthesised/square-bracketed version label.
+
+    No fixed language list and no unsafe substring matching.
+    """
+    source_title = (source_title or "").strip()
+    source_normalized = normalize_title(source_title)
+
+    targets = {normalize_title(requested_title)}
+
+    for alias in aliases or []:
+        normalized_alias = normalize_title(alias)
+        if normalized_alias:
+            targets.add(normalized_alias)
+
+    targets.discard("")
+
+    if not source_normalized or not targets:
+        return None
+
+    # Exact title match.
+    if source_normalized in targets:
+        return {
+            "matched": True,
+            "language": source_language,
+        }
+
+    # Match only a complete title with one trailing bracketed label.
+    match = re.fullmatch(
+        r"\s*(.*?)\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]\s*",
+        source_title,
+    )
+
+    if not match:
+        return None
+
+    base_title = normalize_title(match.group(1))
+    version_label = match.group(2).strip()
+
+    if base_title not in targets or not version_label:
+        return None
+
+    return {
+        "matched": True,
+        "language": source_language or version_label,
+    }
 
 
 class CineworldCollector(CinemaCollector):
@@ -36,6 +129,7 @@ class CineworldCollector(CinemaCollector):
             "matching_showtimes": 0,
             "film_titles": set(),
             "candidate_film_metadata": {},
+            "matched_languages": set(),
             "errors": [],
         }
 
@@ -113,9 +207,7 @@ class CineworldCollector(CinemaCollector):
         if self._venues is None:
             self.discover_venues()
 
-        target = normalize_title(movie_title)
-
-        if not target:
+        if not normalize_title(movie_title):
             raise ValueError("A valid movie title is required.")
 
         start = datetime.strptime(start_date, "%Y-%m-%d").date()
@@ -123,14 +215,6 @@ class CineworldCollector(CinemaCollector):
 
         if end < start:
             raise ValueError("End date cannot be before start date.")
-
-        targets = {target}
-
-        for alias in aliases or []:
-            normalized_alias = normalize_title(alias)
-
-            if normalized_alias:
-                targets.add(normalized_alias)
 
         venues_by_id = {
             venue.source_venue_id: venue
@@ -180,35 +264,40 @@ class CineworldCollector(CinemaCollector):
                     related_data = payload.get("relatedData", {})
                     films = related_data.get("films", [])
 
-                    film_titles = {}
+                    film_metadata = {}
 
                     for film in films:
                         film_id = film.get("id")
                         title = film.get("title", {}).get("text", "")
 
-                        if film_id is not None:
-                            film_titles[str(film_id)] = title
+                        if not title:
+                            continue
 
-                        if title:
-                            self.diagnostics["film_titles"].add(title)
+                        self.diagnostics["film_titles"].add(title)
 
-                            normalized_title = normalize_title(title)
+                        language = extract_api_language(film)
 
-                            # Temporary metadata collection only.
-                            # No automatic language-version matching yet.
-                            if any(
-                                candidate in normalized_title
-                                for candidate in targets
-                            ):
-                                key = (
-                                    str(film_id)
-                                    if film_id is not None
-                                    else title
-                                )
+                        match = identify_movie_version(
+                            title,
+                            movie_title,
+                            aliases=aliases,
+                            source_language=language,
+                        )
 
-                                self.diagnostics[
-                                    "candidate_film_metadata"
-                                ][key] = film
+                        if not match:
+                            continue
+
+                        key = (
+                            str(film_id)
+                            if film_id is not None
+                            else title
+                        )
+
+                        film_metadata[key] = film
+
+                        self.diagnostics[
+                            "candidate_film_metadata"
+                        ][key] = film
 
                     showtimes = payload.get("showtimes", [])
 
@@ -218,10 +307,38 @@ class CineworldCollector(CinemaCollector):
 
                     for show in showtimes:
                         film_id = show.get("filmId")
-                        film_name = film_titles.get(str(film_id), "")
 
-                        if normalize_title(film_name) not in targets:
+                        film_key = (
+                            str(film_id)
+                            if film_id is not None
+                            else None
+                        )
+
+                        film = film_metadata.get(film_key)
+
+                        if film is None:
                             continue
+
+                        source_title = (
+                            film.get("title", {}).get("text", "")
+                        )
+
+                        api_language = extract_api_language(
+                            show,
+                            film,
+                        )
+
+                        match = identify_movie_version(
+                            source_title,
+                            movie_title,
+                            aliases=aliases,
+                            source_language=api_language,
+                        )
+
+                        if not match:
+                            continue
+
+                        language = match["language"]
 
                         show_id = show.get("id")
                         starts_at = show.get(
@@ -238,17 +355,29 @@ class CineworldCollector(CinemaCollector):
                         discovered[str(show_id)] = MovieShow(
                             source_screening_id=str(show_id),
                             source_venue_id=source_id,
-                            movie_title=film_name,
+                            movie_title=movie_title,
                             screening_date=(
                                 start_datetime.date().isoformat()
                             ),
                             start_time=start_datetime.strftime("%H:%M"),
+                            language=language,
                             booking_url=(
                                 "https://web.cineworld.co.uk/order/showtimes/"
                                 + str(show_id)
                                 + "/seats"
                             ),
+                            source_film_id=(
+                                str(film_id)
+                                if film_id is not None
+                                else None
+                            ),
+                            source_movie_title=source_title,
                         )
+
+                        if language:
+                            self.diagnostics[
+                                "matched_languages"
+                            ].add(language)
 
                 except Exception as error:
                     self.diagnostics["requests_failed"] += 1
@@ -278,13 +407,17 @@ class CineworldCollector(CinemaCollector):
 
         self.diagnostics["matching_showtimes"] = len(discovered)
 
-        metadata = self.diagnostics["candidate_film_metadata"]
-
         diagnostic_output = dict(self.diagnostics)
 
         diagnostic_output["film_titles"] = sorted(
             diagnostic_output["film_titles"]
         )[:100]
+
+        diagnostic_output["matched_languages"] = sorted(
+            diagnostic_output["matched_languages"]
+        )
+
+        metadata = diagnostic_output["candidate_film_metadata"]
 
         diagnostic_output["candidate_film_count"] = len(metadata)
 
