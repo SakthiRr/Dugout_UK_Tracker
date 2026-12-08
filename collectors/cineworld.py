@@ -649,4 +649,69 @@ class CineworldCollector(CinemaCollector):
                     time.sleep(RETRY_DELAYS[attempt])
                     continue
 
-                retur
+                return {
+                    "success": False,
+                    "reason": (
+                        f"{type(error).__name__}: {str(error)[:200]}"
+                    ),
+                    "showtime_id": str(showtime_id),
+                }
+
+        return {
+            "success": False,
+            "reason":
+"MAX_RETRIES_EXCEEDED",
+            "showtime_id": str(showtime_id),
+        }
+
+    @staticmethod
+    def get_standard_adult_price(price_result):
+        """
+        Return the unrestricted default Adult ticket price.
+
+        This is a price proxy for gross estimation, not verified revenue.
+        """
+
+        if not price_result or not
+price_result.get("success"):
+            return None
+
+        candidates = []
+
+        for item in price_result.get("ticket_prices", []):
+            name = (item.get("name") or "").strip().casefold()
+
+            if name != "adult":
+                continue
+
+            if item.get("is_default") is not True:
+                continue
+
+            if
+item.get("restricted_to_members") is True:
+                continue
+
+            if item.get("third_party_member_scheme_id"):
+                continue
+
+            if item.get("voucher_type_codes"):
+                continue
+
+            restrictions = item.get("restrictions") or []
+
+            if restrictions:
+                continue
+
+            price =
+item.get("price_including_tax")
+
+            if price is None or price <= 0:
+                continue
+
+            candidates.append(price)
+
+        return min(candidates) if candidates else None
+
+    def close(self):
+        self.session.close()
+
