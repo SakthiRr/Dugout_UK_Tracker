@@ -89,6 +89,15 @@ class CollectorRunner:
                 ),
             ).fetchone()
 
+        source_metadata = {
+            "source_film_id": getattr(
+                show, "source_film_id", None
+            ),
+            "source_movie_title": getattr(
+                show, "source_movie_title", None
+            ),
+        }
+
         if existing:
             screening_id = existing["screening_id"]
 
@@ -97,6 +106,7 @@ class CollectorRunner:
                 operator_code=operator_code,
                 source_screening_id=show.source_screening_id,
                 source_url=show.booking_url,
+                **source_metadata,
             )
 
             return screening_id, False
@@ -115,6 +125,7 @@ class CollectorRunner:
             operator_code=operator_code,
             source_screening_id=show.source_screening_id,
             source_url=show.booking_url,
+            **source_metadata,
         )
 
         return screening_id, True
