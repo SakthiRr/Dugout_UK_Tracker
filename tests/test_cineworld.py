@@ -11,7 +11,6 @@ class CineworldCollectorTests(unittest.TestCase):
     def setUp(self):
         self.collector = CineworldCollector()
 
-        # Prevent real network requests.
         self.collector.headers = {
             "Authorization": "Bearer test-token"
         }
@@ -114,6 +113,26 @@ class CineworldCollectorTests(unittest.TestCase):
         )
         self.assertEqual(shows[0].start_time, "19:00")
 
+        self.assertEqual(
+            self.collector.diagnostics["requests_attempted"], 1
+        )
+        self.assertEqual(
+            self.collector.diagnostics["requests_successful"], 1
+        )
+        self.assertEqual(
+            self.collector.diagnostics["requests_failed"], 0
+        )
+        self.assertEqual(
+            self.collector.diagnostics["showtimes_returned"], 2
+        )
+        self.assertEqual(
+            self.collector.diagnostics["matching_showtimes"], 1
+        )
+        self.assertIn(
+            "King",
+            self.collector.diagnostics["film_titles"]
+        )
+
     @patch("time.sleep")
     def test_no_matching_movie_returns_empty_list(self, mock_sleep):
         self.collector.session = Mock()
@@ -149,6 +168,72 @@ class CineworldCollectorTests(unittest.TestCase):
         )
 
         self.assertEqual(shows, [])
+        self.assertEqual(
+            self.collector.diagnostics["showtimes_returned"], 1
+        )
+        self.assertEqual(
+            self.collector.diagnostics["matching_showtimes"], 0
+        )
+        self.assertIn(
+            "Another Movie",
+            self.collector.diagnostics["film_titles"]
+        )
+
+    @patch("time.sleep")
+    def test_failed_http_request_is_recorded(self, mock_sleep):
+        self.collector.session = Mock()
+
+        response = Mock()
+        response.status_code = 503
+
+        self.collector.session.get.return_value = response
+
+        shows = self.collector.discover_showtimes(
+            "King",
+            "2026-12-24",
+            "2026-12-24"
+        )
+
+        self.assertEqual(shows, [])
+        self.assertEqual(
+            self.collector.diagnostics["requests_attempted"], 1
+        )
+        self.assertEqual(
+            self.collector.diagnostics["requests_successful"], 0
+        )
+        self.assertEqual(
+            self.collector.diagnostics["requests_failed"], 1
+        )
+        self.assertTrue(
+            any(
+                "HTTP 503" in error
+                for error in self.collector.diagnostics["errors"]
+            )
+        )
+
+    @patch("time.sleep")
+    def test_request_exception_is_recorded(self, mock_sleep):
+        self.collector.session = Mock()
+        self.collector.session.get.side_effect = TimeoutError(
+            "Connection timed out"
+        )
+
+        shows = self.collector.discover_showtimes(
+            "King",
+            "2026-12-24",
+            "2026-12-24"
+        )
+
+        self.assertEqual(shows, [])
+        self.assertEqual(
+            self.collector.diagnostics["requests_failed"], 1
+        )
+        self.assertTrue(
+            any(
+                "Connection timed out" in error
+                for error in self.collector.diagnostics["errors"]
+            )
+        )
 
     def test_invalid_date_range_is_rejected(self):
         with self.assertRaises(ValueError):
