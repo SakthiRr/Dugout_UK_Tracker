@@ -2,7 +2,8 @@
 import json
 import re
 import time
-from datetime import datetime, timedelta
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -52,6 +53,7 @@ def extract_api_language(*objects):
         for key, value in obj.items():
             if key.casefold().replace("_", "") in LANGUAGE_KEYS:
                 language = _read_language_value(value)
+
                 if language:
                     return language
 
@@ -71,6 +73,7 @@ def identify_movie_version(
 
     for alias in aliases or []:
         normalized_alias = normalize_title(alias)
+
         if normalized_alias:
             targets.add(normalized_alias)
 
@@ -144,6 +147,7 @@ class CineworldCollector(CinemaCollector):
             raise RuntimeError("Cineworld guest token not found.")
 
         data = json.loads(script.string or script.get_text())
+
         token = data["props"]["pageProps"]["environment"]["gasToken"]
 
         self.headers = {
@@ -174,7 +178,12 @@ class CineworldCollector(CinemaCollector):
             if not source_id:
                 continue
 
-            name = site.get("name", {}).get("text", "Unknown")
+            name_data = site.get("name", {})
+            name = (
+                name_data.get("text", "Unknown")
+                if isinstance(name_data, dict)
+                else str(name_data)
+            )
 
             venues.append(
                 CinemaVenue(
@@ -229,7 +238,6 @@ class CineworldCollector(CinemaCollector):
                 response = None
 
                 try:
-                    # Retry temporary network and server failures.
                     for attempt in range(MAX_REQUEST_ATTEMPTS):
                         self.diagnostics["requests_attempted"] += 1
 
@@ -299,6 +307,7 @@ class CineworldCollector(CinemaCollector):
                         )
 
                         self.diagnostics["errors"].append(error)
+
                         print("CINEWORLD_REQUEST_FAILED:", error)
                         continue
 
@@ -312,7 +321,13 @@ class CineworldCollector(CinemaCollector):
 
                     for film in films:
                         film_id = film.get("id")
-                        title = film.get("title", {}).get("text", "")
+
+                        title_data = film.get("title", {})
+                        title = (
+                            title_data.get("text", "")
+                            if isinstance(title_data, dict)
+                            else str(title_data or "")
+                        )
 
                         if not title:
                             continue
@@ -363,8 +378,11 @@ class CineworldCollector(CinemaCollector):
                         if film is None:
                             continue
 
+                        source_title_data = film.get("title", {})
                         source_title = (
-                            film.get("title", {}).get("text", "")
+                            source_title_data.get("text", "")
+                            if isinstance(source_title_data, dict)
+                            else str(source_title_data or "")
                         )
 
                         api_language = extract_api_language(
@@ -385,6 +403,7 @@ class CineworldCollector(CinemaCollector):
                         language = match["language"]
 
                         show_id = show.get("id")
+
                         starts_at = show.get(
                             "schedule", {}
                         ).get("startsAt")
@@ -474,5 +493,160 @@ class CineworldCollector(CinemaCollector):
 
         return list(discovered.values())
 
-    def close(self):
-        self.session.close()
+    @staticmethod
+    def _money_to_number(value):
+        """Convert a Cineworld money value to a numeric GBP amount."""
+        if value is None:
+            return None
+
+        try:
+            number = float(value)
+
+            if number < 0:
+                return None
+
+            return number
+
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _read_ticket_name(value):
+        if isinstance(value, dict):
+            return (
+                value.get("text")
+                or value.get("name")
+                or value.get("label")
+                or ""
+            )
+
+        if isinstance(value, str):
+            return value
+
+        return ""
+
+    def capture_seat_map(self, showtime_id):
+        """Capture and normalize one screening's seat map."""
+
+        url = (
+            API_BASE
+            + f"showtimes/{showtime_id}/seat-availability"
+        )
+
+        for attempt in range(MAX_REQUEST_ATTEMPTS):
+            try:
+                response = self.session.get(
+                    url,
+                    headers=self._get_headers(),
+                    timeout=REQUEST_TIMEOUT,
+                )
+
+                if response.status_code == 429:
+                    return {
+                        "success": False,
+                        "reason": "RATE_LIMIT",
+                        "showtime_id": str(showtime_id),
+                    }
+
+                if response.status_code >= 500:
+                    if attempt < MAX_REQUEST_ATTEMPTS - 1:
+                        time.sleep(RETRY_DELAYS[attempt])
+                        continue
+
+                    return {
+                        "success": False,
+                        "reason": f"HTTP_{response.status_code}",
+                        "showtime_id": str(showtime_id),
+                    }
+
+                if response.status_code != 200:
+                    return {
+                        "success": False,
+                        "reason": f"HTTP_{response.status_code}",
+                        "showtime_id": str(showtime_id),
+                    }
+
+                payload = response.json()
+                seats = payload.get("seatAvailabilities", [])
+
+                if not isinstance(seats, list) or not seats:
+                    return {
+                        "success": False,
+                        "reason": "NO_SEATS",
+                        "showtime_id": str(showtime_id),
+                    }
+
+                status_map = {
+                    "available": "available",
+                    "sold": "sold",
+                    "held": "held",
+                    "reserved": "held",
+                    "house": "house",
+                    "broken": "blocked",
+                    "blocked": "blocked",
+                }
+
+                seat_statuses = {}
+
+                for seat in seats:
+                    seat_id = seat.get("seatId") or seat.get("id")
+
+                    if not seat_id:
+                        continue
+
+                    raw_status = str(
+                        seat.get("status", "unknown")
+                    ).strip().lower()
+
+                    seat_statuses[str(seat_id)] = status_map.get(
+                        raw_status,
+                        "unknown",
+                    )
+
+                if not seat_statuses:
+                    return {
+                        "success": False,
+                        "reason": "NO_USABLE_SEATS",
+                        "showtime_id": str(showtime_id),
+                    }
+
+                counts = Counter(seat_statuses.values())
+
+                sold = counts["sold"]
+                available = counts["available"]
+
+                occupancy = None
+
+                if sold + available:
+                    occupancy = round(
+                        sold / (sold + available) * 100,
+                        2,
+                    )
+
+                return {
+                    "success": True,
+                    "captured_at": datetime.now(
+                        timezone.utc
+                    ).isoformat(),
+                    "showtime_id": str(showtime_id),
+                    "total_seats": len(seat_statuses),
+                    "seat_statuses": seat_statuses,
+                    "sold_seats": sold,
+                    "available_seats": available,
+                    "held_seats": counts["held"],
+                    "house_seats": counts["house"],
+                    "blocked_seats": counts["blocked"],
+                    "unknown_seats": counts["unknown"],
+                    "occupancy": occupancy,
+                    "cache_status": response.headers.get(
+                        "CF-Cache-Status",
+                        "Unknown",
+                    ),
+                }
+
+            except Exception as error:
+                if attempt < MAX_REQUEST_ATTEMPTS - 1:
+                    time.sleep(RETRY_DELAYS[attempt])
+                    continue
+
+                retur
