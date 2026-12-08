@@ -5,7 +5,7 @@ from pathlib import Path
 
 from collectors.base import (
     CinemaVenue,
-    MovieShow,
+    MovieShow,.
     CollectionResult,
 )
 from tracker.collector_runner import CollectorRunner
