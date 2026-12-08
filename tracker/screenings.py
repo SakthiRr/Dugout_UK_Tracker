@@ -91,6 +91,8 @@ class ScreeningManager:
         operator_code,
         source_screening_id,
         source_url=None,
+        source_film_id=None,
+        source_movie_title=None,
     ):
         if not source_screening_id:
             raise ValueError("Source screening ID is required.")
@@ -121,12 +123,22 @@ class ScreeningManager:
                     screening_id,
                     operator_id,
                     source_screening_id,
+                    source_film_id,
+                    source_movie_title,
                     source_url
                 )
-                VALUES (?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(operator_id, source_screening_id)
                 DO UPDATE SET
                     screening_id = excluded.screening_id,
+                    source_film_id = COALESCE(
+                        excluded.source_film_id,
+                        screening_sources.source_film_id
+                    ),
+                    source_movie_title = COALESCE(
+                        excluded.source_movie_title,
+                        screening_sources.source_movie_title
+                    ),
                     source_url = excluded.source_url,
                     last_seen_at = CURRENT_TIMESTAMP
                 """,
@@ -134,6 +146,8 @@ class ScreeningManager:
                     screening_id,
                     operator["id"],
                     str(source_screening_id),
+                    source_film_id,
+                    source_movie_title,
                     source_url,
                 ),
             )
@@ -168,7 +182,11 @@ class ScreeningManager:
                     o.name AS operator,
                     o.code AS operator_code,
                     ss.source_screening_id,
-                    ss.source_url
+                    ss.source_film_id,
+                    ss.source_movie_title,
+                    ss.source_url,
+                    ss.first_seen_at,
+                    ss.last_seen_at
                 FROM screening_sources ss
                 JOIN operators o ON o.id = ss.operator_id
                 WHERE ss.screening_id = ?
