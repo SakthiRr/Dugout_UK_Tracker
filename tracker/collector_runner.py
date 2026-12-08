@@ -1,6 +1,6 @@
 
 from tracker.cinemas import CinemaManager
-from tracker.screenings import ScreeningManager.
+from tracker.screenings import ScreeningManager
 from tracker.database import Database
 from tracker.movies import MovieManager
 from tracker.operator_registry import create_default_registry
