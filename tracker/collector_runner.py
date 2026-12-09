@@ -1,4 +1,3 @@
-
 import inspect
 import time
 
@@ -43,7 +42,6 @@ class CollectorRunner:
 
     def registered_operators(self):
         """Return registered operator codes."""
-
         return self.registry.registered_operators()
 
     def _get_or_create_cinema(self, operator_code, venue):
@@ -792,17 +790,21 @@ class CollectorRunner:
                 + sales_summary["errors"]
             )
 
-            if all_errors:
-                status = "partial"
+            # FIX: No saved venues or screenings + failed discovery
+            # must be marked failed, not partial.
+            if (
+                not saved_cinemas
+                and not saved_screening_records
+                and (discovery_errors or not result.success)
+            ):
+                status = "failed"
 
-            elif result.success:
-                status = "completed"
-
-            elif result.venues or result.screenings:
+            # Some records were saved, but one or more stages failed.
+            elif all_errors or not result.success:
                 status = "partial"
 
             else:
-                status = "failed"
+                status = "completed"
 
         except Exception:
             status = "failed"
@@ -852,4 +854,3 @@ class CollectorRunner:
             ),
             "errors": combined_errors,
         }
-
