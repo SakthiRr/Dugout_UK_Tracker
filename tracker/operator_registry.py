@@ -28,9 +28,7 @@ class OperatorRegistry:
         code = self._normalize_code(operator_code)
 
         if not callable(collector_factory):
-            raise TypeError(
-                "Collector factory must be callable."
-            )
+            raise TypeError("Collector factory must be callable.")
 
         if code in self._collectors and not replace:
             raise ValueError(
@@ -50,8 +48,7 @@ class OperatorRegistry:
         del self._collectors[code]
 
     def is_registered(self, operator_code: str) -> bool:
-        code = self._normalize_code(operator_code)
-        return code in self._collectors
+        return self._normalize_code(operator_code) in self._collectors
 
     def get_factory(self, operator_code: str):
         code = self._normalize_code(operator_code)
@@ -67,20 +64,20 @@ class OperatorRegistry:
         factory = self.get_factory(operator_code)
         collector = factory()
 
-        expected_code = self._normalize_code(operator_code)
-        actual_code = self._normalize_code(
+        expected = self._normalize_code(operator_code)
+        actual = self._normalize_code(
             getattr(collector, "operator_code", "")
         )
 
-        if actual_code != expected_code:
+        if actual != expected:
             close = getattr(collector, "close", None)
 
             if callable(close):
                 close()
 
             raise ValueError(
-                f"Collector factory for '{expected_code}' "
-                f"created a collector for '{actual_code}'."
+                f"Collector factory for '{expected}' "
+                f"created a collector for '{actual}'."
             )
 
         return collector
@@ -94,12 +91,11 @@ class OperatorRegistry:
 
 def create_default_registry():
     from collectors.cineworld_sales import CineworldSalesCollector
+    from collectors.odeon import OdeonCollector
 
     registry = OperatorRegistry()
 
-    registry.register(
-        "cineworld",
-        CineworldSalesCollector,
-    )
+    registry.register("cineworld", CineworldSalesCollector)
+    registry.register("odeon", OdeonCollector)
 
     return registry
