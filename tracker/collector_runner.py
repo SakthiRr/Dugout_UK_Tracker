@@ -332,3 +332,626 @@ class CollectorRunner:
                 )
 
         return snapshot_id, len(records)
+
+    def _save_gross_estimate(
+        self,
+        screening_id,
+        run_id,
+        sold_seats,
+        adult_price,
+    ):
+        """
+        Save an indicative gross estimate.
+
+        Calculation:
+        sold-status seats x unrestricted default Adult ticket price.
+
+        This is not confirmed ticket revenue.
+        """
+
+        if adult_price is None:
+            return False
+
+        try:
+            adult_price_pence = round(
+                float(adult_price) * 100
+            )
+        except (TypeError, ValueError):
+            return False
+
+        if adult_price_pence <= 0:
+            return False
+
+        try:
+            sold_seats = int(sold_seats or 0)
+        except (TypeError, ValueError):
+            return False
+
+        if sold_seats < 0:
+            return False
+
+        estimated_gross_pence = (
+            sold_seats * adult_price_pence
+        )
+
+        calculation_basis = (
+            "Indicative proxy: sold-status seats multiplied by "
+            "unrestricted default Adult ticket face price. "
+            "Not confirmed ticket revenue."
+        )
+
+        with self.database.session() as connection:
+            connection.execute(
+                """
+                INSERT INTO gross_estimates (
+                    screening_id,
+                    run_id,
+                    estimated_sold,
+                    estimated_gross_pence,
+                    calculation_basis
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(screening_id, run_id)
+                DO UPDATE SET
+                    estimated_sold = excluded.estimated_sold,
+                    estimated_gross_pence =
+                        excluded.estimated_gross_pence,
+                    calculation_basis =
+                        excluded.calculation_basis,
+                    calculated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    screening_id,
+                    run_id,
+                    sold_seats,
+                    estimated_gross_pence,
+                    calculation_basis,
+                ),
+            )
+
+        return True
+
+    def _record_sales_log(
+        self,
+        run_id,
+        operator_code,
+        status,
+        records_found,
+        errors,
+    ):
+        """Record sales collection status."""
+
+        with self.database.session() as connection:
+            operator = connection.execute(
+                """
+                SELECT id
+                FROM operators
+                WHERE code = ?
+                """,
+                (operator_code,),
+            ).fetchone()
+
+            connection.execute(
+                """
+                INSERT INTO collection_logs (
+                    run_id,
+                    operator_id,
+                    collector_name,
+                    status,
+                    records_found,
+                    error_message,
+                    completed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                """,
+                (
+                    run_id,
+                    operator["id"] if operator else None,
+                    "sales_capture",
+                    status,
+                    records_found,
+                    "\n".join(errors)[:5000] if errors else None,
+                ),
+            )
+
+    def _collect_sales(
+        self,
+        collector,
+        screenings,
+        run_id,
+    ):
+        """
+        Capture seats and prices for collectors that support both
+        operations. Collectors without these methods remain compatible.
+        """
+
+        summary = {
+            "seat_snapshots_saved": 0,
+            "price_snapshots_saved": 0,
+            "price_entries_saved": 0,
+            "gross_estimates_saved": 0,
+            "errors": [],
+        }
+
+        capture_seats = getattr(
+            collector,
+            "capture_seat_map",
+            None,
+        )
+
+        capture_prices = getattr(
+            collector,
+            "capture_ticket_prices",
+            None,
+        )
+
+        get_adult_price = getattr(
+            collector,
+            "get_standard_adult_price",
+            None,
+        )
+
+        if (
+            not callable(capture_seats)
+            or not callable(capture_prices)
+        ):
+            return summary
+
+        rate_limited = False
+
+        for index, item in enumerate(screenings):
+            screening_id = item["screening_id"]
+            show = item["show"]
+            source_id = str(show.source_screening_id)
+
+            print(
+                f"SALES_CAPTURE_STARTED: "
+                f"{source_id} "
+                f"({index + 1}/{len(screenings)})"
+            )
+
+            seat_result = None
+            price_result = None
+
+            try:
+                seat_result = capture_seats(source_id)
+
+                if seat_result.get("success"):
+                    self._save_seat_capture(
+                        screening_id,
+                        run_id,
+                        seat_result,
+                    )
+
+                    summary["seat_snapshots_saved"] += 1
+
+                else:
+                    reason = seat_result.get(
+                        "reason",
+                        "Unknown seat capture failure",
+                    )
+
+                    summary["errors"].append(
+                        f"{source_id} seat capture: {reason}"
+                    )
+
+                    if reason == "RATE_LIMIT":
+                        rate_limited = True
+
+                if rate_limited:
+                    print(
+                        "SALES_CAPTURE_STOPPED: "
+                        "Cineworld rate limit detected."
+                    )
+                    break
+
+                time.sleep(PRICE_REQUEST_GAP_SECONDS)
+
+                price_result = capture_prices(source_id)
+
+                if price_result.get("success"):
+                    _, saved_entries = self._save_price_capture(
+                        screening_id,
+                        run_id,
+                        price_result,
+                    )
+
+                    summary["price_snapshots_saved"] += 1
+                    summary["price_entries_saved"] += saved_entries
+
+                else:
+                    reason = price_result.get(
+                        "reason",
+                        "Unknown price capture failure",
+                    )
+
+                    summary["errors"].append(
+                        f"{source_id} price capture: {reason}"
+                    )
+
+                    if reason == "RATE_LIMIT":
+                        rate_limited = True
+
+                if (
+                    seat_result
+                    and seat_result.get("success")
+                    and price_result
+                    and price_result.get("success")
+                    and callable(get_adult_price)
+                ):
+                    adult_price = get_adult_price(price_result)
+
+                    # Diagnostic only: do not change the selector or
+                    # save an alternative price automatically.
+                    if adult_price is None:
+                        diagnostic_rows = []
+
+                        for ticket in price_result.get(
+                            "ticket_prices",
+                            [],
+                        ):
+                            if not isinstance(ticket, dict):
+                                continue
+
+                            ticket_name = str(
+                                ticket.get("name") or ""
+                            ).strip()
+                            ticket_price = ticket.get(
+                                "price_including_tax"
+                            )
+
+                            rejected_by = []
+
+                            if ticket_name.casefold() != "adult":
+                                rejected_by.append(
+                                    "ticket name is not exactly Adult"
+                                )
+
+                            if ticket.get("is_default") is not True:
+                                rejected_by.append(
+                                    "is_default is not True"
+                                )
+
+                            if ticket.get("restricted_to_members") is True:
+                                rejected_by.append(
+                                    "restricted to members"
+                                )
+
+                            if ticket.get(
+                                "third_party_member_scheme_id"
+                            ):
+                                rejected_by.append(
+                                    "third-party member scheme present"
+                                )
+
+                            if ticket.get("voucher_type_codes"):
+                                rejected_by.append(
+                                    "voucher codes present"
+                                )
+
+                            if ticket.get("restrictions"):
+                                rejected_by.append(
+                                    "restrictions present"
+                                )
+
+                            if not isinstance(
+                                ticket_price,
+                                (int, float),
+                            ):
+                                rejected_by.append(
+                                    "price is not numeric"
+                                )
+                            elif ticket_price <= 0:
+                                rejected_by.append(
+                                    "price is not positive"
+                                )
+
+                            diagnostic_rows.append({
+                                "ticket_type_id": ticket.get(
+                                    "ticket_type_id"
+                                ),
+                                "name": ticket_name,
+                                "long_description": ticket.get(
+                                    "long_description"
+                                ),
+                                "price_including_tax": ticket_price,
+                                "is_default": ticket.get("is_default"),
+                                "restricted_to_members": ticket.get(
+                                    "restricted_to_members"
+                                ),
+                                "third_party_member_scheme_id": ticket.get(
+                                    "third_party_member_scheme_id"
+                                ),
+                                "voucher_type_codes": ticket.get(
+                                    "voucher_type_codes"
+                                ),
+                                "restrictions": ticket.get(
+                                    "restrictions"
+                                ),
+                                "rejected_by": rejected_by,
+                            })
+
+                        print(
+                            "ADULT_PRICE_DIAGNOSTIC:",
+                            source_id,
+                            json.dumps(
+                                diagnostic_rows,
+                                ensure_ascii=False,
+                                default=str,
+                            )[:12000],
+                        )
+
+                    saved = self._save_gross_estimate(
+                        screening_id=screening_id,
+                        run_id=run_id,
+                        sold_seats=seat_result.get(
+                            "sold_seats",
+                            0,
+                        ),
+                        adult_price=adult_price,
+                    )
+
+                    if saved:
+                        summary["gross_estimates_saved"] += 1
+                    else:
+                        summary["errors"].append(
+                            f"{source_id}: Standard Adult price "
+                            "unavailable; gross estimate skipped."
+                        )
+
+            except Exception as error:
+                message = (
+                    f"{source_id}: "
+                    f"{type(error).__name__}: "
+                    f"{str(error)[:300]}"
+                )
+
+                summary["errors"].append(message)
+
+                print("SALES_CAPTURE_ERROR:", message)
+
+            print(
+                f"SALES_CAPTURE_COMPLETED: {source_id}"
+            )
+
+            if rate_limited:
+                print(
+                    "SALES_CAPTURE_STOPPED: "
+                    "No further screening requests will be sent."
+                )
+                break
+
+            if index < len(screenings) - 1:
+                time.sleep(SALES_REQUEST_GAP_SECONDS)
+
+        log_status = (
+            "completed"
+            if not summary["errors"]
+            else "partial"
+        )
+
+        records_found = (
+            summary["seat_snapshots_saved"]
+            + summary["price_snapshots_saved"]
+        )
+
+        self._record_sales_log(
+            run_id=run_id,
+            operator_code=collector.operator_code,
+            status=log_status,
+            records_found=records_found,
+            errors=summary["errors"],
+        )
+
+        return summary
+
+    @staticmethod
+    def _collect_with_aliases(
+        collector,
+        movie_title,
+        start_date,
+        end_date,
+        aliases,
+    ):
+        """
+        Pass registered aliases when supported.
+
+        Older test collectors with the three-argument collect()
+        interface continue to work.
+        """
+
+        collect_method = collector.collect
+
+        try:
+            signature = inspect.signature(collect_method)
+            signature.bind(
+                movie_title,
+                start_date,
+                end_date,
+                aliases=aliases,
+            )
+            supports_aliases = True
+
+        except (TypeError, ValueError):
+            supports_aliases = False
+
+        if supports_aliases:
+            return collect_method(
+                movie_title,
+                start_date,
+                end_date,
+                aliases=aliases,
+            )
+
+        return collect_method(
+            movie_title,
+            start_date,
+            end_date,
+        )
+
+    def run(
+        self,
+        collector,
+        movie_id,
+        start_date,
+        end_date,
+    ):
+        """Run discovery, save screenings, then collect sales data."""
+
+        movie = self.movies.get_movie(movie_id)
+
+        if not movie:
+            raise ValueError(
+                "Movie is not registered in the database."
+            )
+
+        aliases = [
+            item["alias"]
+            for item in movie.get("aliases", [])
+        ]
+
+        run_id = self.database.create_tracking_run(
+            run_type="manual",
+            notes=(
+                f"{collector.operator_code}: "
+                f"{movie['canonical_title']} "
+                f"({start_date} to {end_date})"
+            ),
+        )
+
+        result = None
+
+        saved_cinemas = 0
+        saved_screenings = 0
+        saved_screening_records = []
+
+        sales_summary = {
+            "seat_snapshots_saved": 0,
+            "price_snapshots_saved": 0,
+            "price_entries_saved": 0,
+            "gross_estimates_saved": 0,
+            "errors": [],
+        }
+
+        status = "failed"
+
+        try:
+            result = self._collect_with_aliases(
+                collector=collector,
+                movie_title=movie["canonical_title"],
+                start_date=start_date,
+                end_date=end_date,
+                aliases=aliases,
+            )
+
+            venue_map = {}
+
+            for venue in result.venues:
+                cinema_id = self._get_or_create_cinema(
+                    collector.operator_code,
+                    venue,
+                )
+
+                venue_map[venue.source_venue_id] = cinema_id
+                saved_cinemas += 1
+
+            for show in result.screenings:
+                cinema_id = venue_map.get(
+                    show.source_venue_id
+                )
+
+                if cinema_id is None:
+                    continue
+
+                screening_id, created = self._save_screening(
+                    movie_id=movie_id,
+                    operator_code=collector.operator_code,
+                    show=show,
+                    cinema_id=cinema_id,
+                )
+
+                if created:
+                    saved_screenings += 1
+
+                saved_screening_records.append({
+                    "screening_id": screening_id,
+                    "show": show,
+                })
+
+            # Screening IDs are now saved. Sales collection can begin.
+            sales_summary = self._collect_sales(
+                collector=collector,
+                screenings=saved_screening_records,
+                run_id=run_id,
+            )
+
+            discovery_errors = list(result.errors or [])
+            all_errors = (
+                discovery_errors
+                + sales_summary["errors"]
+            )
+
+            # No saved venues or screenings + failed discovery
+            # must be marked failed, not partial.
+            if (
+                not saved_cinemas
+                and not saved_screening_records
+                and (discovery_errors or not result.success)
+            ):
+                status = "failed"
+
+            # Some records were saved, but one or more stages failed.
+            elif all_errors or not result.success:
+                status = "partial"
+
+            else:
+                status = "completed"
+
+        except Exception:
+            status = "failed"
+            raise
+
+        finally:
+            try:
+                self.database.finish_tracking_run(
+                    run_id,
+                    status=status,
+                )
+
+            finally:
+                close = getattr(
+                    collector,
+                    "close",
+                    None,
+                )
+
+                if callable(close):
+                    close()
+
+        combined_errors = (
+            list(result.errors or []) if result else []
+        ) + sales_summary["errors"]
+
+        return {
+            "run_id": run_id,
+            "operator": collector.operator_code,
+            "status": status,
+            "venues_processed": saved_cinemas,
+            "screenings_added": saved_screenings,
+            "screenings_processed": len(
+                saved_screening_records
+            ),
+            "seat_snapshots_saved": (
+                sales_summary["seat_snapshots_saved"]
+            ),
+            "price_snapshots_saved": (
+                sales_summary["price_snapshots_saved"]
+            ),
+            "price_entries_saved": (
+                sales_summary["price_entries_saved"]
+            ),
+            "gross_estimates_saved": (
+                sales_summary["gross_estimates_saved"]
+            ),
+            "errors": combined_errors,
+        }
