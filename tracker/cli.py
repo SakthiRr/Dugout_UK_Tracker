@@ -177,7 +177,6 @@ def main(argv=None):
             return 1
 
         movie = matches[0]
-
         runner = CollectorRunner(database)
 
         try:
@@ -209,7 +208,10 @@ def main(argv=None):
             for error in result["errors"]:
                 print(f"- {error}")
 
-        return 0 if result["status"] == "completed" else 1
+        if result["status"] in ("completed", "partial"):
+            return 0
+
+        return 1
 
     return 0
 
