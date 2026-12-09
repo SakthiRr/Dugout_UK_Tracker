@@ -1,4 +1,3 @@
-
 import unittest
 
 from tracker.operator_registry import (
@@ -133,8 +132,6 @@ class OperatorRegistryUnitTests(unittest.TestCase):
             WrongCollector,
         )
 
-        collector = WrongCollector
-
         with self.assertRaises(ValueError):
             self.registry.create("cineworld")
 
@@ -187,16 +184,20 @@ class OperatorRegistryUnitTests(unittest.TestCase):
 
         self.assertEqual(self.registry.count(), 2)
 
-    def test_default_registry_registers_cineworld(self):
+    def test_default_registry_registers_cineworld_and_odeon(self):
         registry = create_default_registry()
 
         self.assertTrue(
             registry.is_registered("cineworld")
         )
 
+        self.assertTrue(
+            registry.is_registered("odeon")
+        )
+
         self.assertEqual(
             registry.registered_operators(),
-            ["cineworld"],
+            ["cineworld", "odeon"],
         )
 
 
