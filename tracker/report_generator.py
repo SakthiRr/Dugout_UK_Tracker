@@ -21,6 +21,9 @@ def build_report(database_path, output_dir, run_id=None):
             ).fetchone()
             run_id = row[0]
 
+        if run_id is None:
+            raise RuntimeError("No tracking runs found")
+
         run = db.execute(
             "SELECT * FROM tracking_runs WHERE id = ?",
             (run_id,)
@@ -65,19 +68,23 @@ def build_report(database_path, output_dir, run_id=None):
         """, (run_id,)).fetchone()
 
         seat_maps = db.execute("""
-            SELECT COUNT(*) FROM seat_snapshots
+            SELECT COUNT(*)
+            FROM seat_snapshots
             WHERE run_id = ?
         """, (run_id,)).fetchone()[0]
 
         prices = db.execute("""
-            SELECT COUNT(*) FROM price_snapshots
+            SELECT COUNT(*)
+            FROM price_snapshots
             WHERE run_id = ?
         """, (run_id,)).fetchone()[0]
 
+        gross_value = (gross["gross"] or 0) / 100
+        occupancy_value = observations["occupancy"]
+
         metrics = [
             ("Tickets sold", counts.get("sold", 0)),
-            ("Estimated gross (GBP)",
-             f'{(gross["gross"] or 0) / 100:.2f}'),
+            ("Estimated gross (GBP)", f"{gross_value:.2f}"),
             ("House seats", counts.get("house", 0)),
             ("Available seats", counts.get("available", 0)),
             ("Blocked seats", counts.get("blocked", 0)),
@@ -87,29 +94,58 @@ def build_report(database_path, output_dir, run_id=None):
             ("Seat maps captured", seat_maps),
             ("Price captures", prices),
             ("Gross estimates saved", gross["estimates"]),
-            ("Average occupancy (%)",
-             f'{(observations["occupancy"] or 0):.2f}'),
+            (
+                "Average occupancy (%)",
+                (
+                    f"{occupancy_value:.2f}"
+                    if occupancy_value is not None
+                    else "N/A"
+                ),
+            ),
         ]
 
+        def display_value(metric, value):
+            if metric == "Estimated gross (GBP)":
+                return f"£{float(value):,.2f}"
+
+            if metric == "Average occupancy (%)":
+                if value == "N/A":
+                    return value
+                return f"{float(value):.2f}%"
+
+            if metric in ("Tickets sold", "House seats",
+                          "Available seats", "Blocked seats",
+                          "Held seats", "Unknown seats",
+                          "Screenings captured", "Seat maps captured",
+                          "Price captures", "Gross estimates saved"):
+                return f"{int(value):,}"
+
+            return str(value)
+
+        # CSV retains machine-friendly numeric values.
         csv_path = output_dir / f"run_{run_id}_summary.csv"
 
         with csv_path.open(
-            "w", newline="", encoding="utf-8-sig"
+            "w",
+            newline="",
+            encoding="utf-8-sig"
         ) as file:
             writer = csv.writer(file)
             writer.writerow(["Metric", "Value"])
             writer.writerows(metrics)
 
+        # HTML uses reader-friendly currency and percentage formatting.
         cards = "".join(
-            f"<article><span>{html.escape(str(k))}</span>"
-            f"<strong>{html.escape(str(v))}</strong></article>"
-            for k, v in metrics[:6]
+            f"<article><span>{html.escape(str(key))}</span>"
+            f"<strong>{html.escape(display_value(key, value))}</strong>"
+            f"</article>"
+            for key, value in metrics[:6]
         )
 
         rows = "".join(
-            f"<tr><th>{html.escape(str(k))}</th>"
-            f"<td>{html.escape(str(v))}</td></tr>"
-            for k, v in metrics
+            f"<tr><th>{html.escape(str(key))}</th>"
+            f"<td>{html.escape(display_value(key, value))}</td></tr>"
+            for key, value in metrics
         )
 
         html_path = output_dir / f"run_{run_id}_summary.html"
@@ -121,9 +157,11 @@ def build_report(database_path, output_dir, run_id=None):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dugout UK Tracker - Run {run_id}</title>
 <style>
-body{{font-family:Arial;background:#111827;color:#f9fafb;
-margin:0;padding:18px}}
+*{{box-sizing:border-box}}
+body{{font-family:Arial,sans-serif;background:#111827;
+color:#f9fafb;margin:0;padding:18px}}
 main{{max-width:760px;margin:auto}}
+h1{{font-size:25px}}
 .grid{{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}}
 article,section{{background:#1f2937;border:1px solid #374151;
 border-radius:12px;padding:15px;margin-bottom:12px}}
@@ -133,10 +171,15 @@ overflow-wrap:anywhere}}
 table{{width:100%;border-collapse:collapse}}
 td,th{{padding:11px 6px;border-bottom:1px solid #374151;
 text-align:left;font-size:14px}}
-td{{text-align:right}}
-.note{{color:#cbd5e1;font-size:13px;line-height:1.5}}
-@media(max-width:420px){{body{{padding:10px}}
-article{{padding:11px}}article strong{{font-size:20px}}}}
+td{{text-align:right;font-variant-numeric:tabular-nums}}
+.note{{color:#cbd5e1;font-size:13px;line-height:1.6}}
+@media(max-width:420px){{
+body{{padding:10px}}
+h1{{font-size:21px}}
+article{{padding:11px}}
+article strong{{font-size:20px}}
+td,th{{font-size:12px;padding:10px 4px}}
+}}
 </style>
 </head>
 <body>
@@ -154,6 +197,7 @@ multiplied by the qualifying Adult ticket price for the screening
 format. It is not confirmed ticket revenue.
 Seat totals use the latest captured seat map per screening
 in this run.
+Occupancy is calculated from sold and available seats.
 </p>
 </main>
 </body>
@@ -163,10 +207,15 @@ in this run.
 
         if summary:
             with open(summary, "a", encoding="utf-8") as file:
-                file.write(f"# Dugout UK Tracker - Run {run_id}\n\n")
+                file.write(
+                    f"# Dugout UK Tracker - Run {run_id}\n\n"
+                )
                 file.write("| Metric | Value |\n|---|---:|\n")
+
                 for key, value in metrics:
-                    file.write(f"| {key} | {value} |\n")
+                    file.write(
+                        f"| {key} | {display_value(key, value)} |\n"
+                    )
 
         print(f"HTML_REPORT={html_path}")
         print(f"CSV_REPORT={csv_path}")
@@ -177,9 +226,19 @@ in this run.
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--database", default="data/tracker.db")
-    parser.add_argument("--output-dir", default="data/reports")
-    parser.add_argument("--run-id", type=int)
+    parser.add_argument(
+        "--database",
+        default="data/tracker.db"
+    )
+    parser.add_argument(
+        "--output-dir",
+        default="data/reports"
+    )
+    parser.add_argument(
+        "--run-id",
+        type=int
+    )
+
     args = parser.parse_args()
 
     build_report(
