@@ -1,4 +1,4 @@
-import unittest,
+import unittest
 
 from tracker.operator_registry import (
     OperatorRegistry,
