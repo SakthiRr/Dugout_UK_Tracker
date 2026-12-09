@@ -1,4 +1,3 @@
-
 import json
 import re
 import time
@@ -661,28 +660,60 @@ class CineworldCollector(CinemaCollector):
         }
 
     @staticmethod
-    def get_standard_adult_price(price_result):
+    def get_standard_adult_price(
+        price_result,
+        screening_format=None,
+    ):
         """
-        Return the unrestricted default Adult ticket face price.
+        Select an unrestricted default Adult face price.
 
-        This is a gross-estimation proxy, not verified ticket revenue.
+        Superscreen screenings prefer Adult Superscreen.
+        Other screenings prefer Adult.
+
+        If the preferred category is unavailable, use the
+        other qualifying Adult category as a fallback.
+
+        Booking fees are excluded from the face price.
         """
 
         if not price_result or not price_result.get("success"):
             return None
 
-        candidates = []
+        def normalize(value):
+            if isinstance(value, dict):
+                value = (
+                    value.get("text")
+                    or value.get("name")
+                    or value.get("label")
+                    or value.get("value")
+                    or ""
+                )
+
+            value = str(value or "").strip().casefold()
+            return " ".join(value.split())
+
+        candidates = {
+            "adult": [],
+            "adult superscreen": [],
+        }
 
         for item in price_result.get("ticket_prices", []):
-            name = (
-                CineworldCollector._read_ticket_name(
-                    item.get("name")
-                )
-                .strip()
-                .casefold()
-            )
+            if not isinstance(item, dict):
+                continue
 
-            if name != "adult":
+            names = {
+                normalize(item.get("name")),
+                normalize(item.get("long_description")),
+            }
+
+            category = None
+
+            if "adult superscreen" in names:
+                category = "adult superscreen"
+            elif "adult" in names:
+                category = "adult"
+
+            if category is None:
                 continue
 
             if item.get("is_default") is not True:
@@ -702,15 +733,34 @@ class CineworldCollector(CinemaCollector):
 
             price = item.get("price_including_tax")
 
-            if not isinstance(price, (int, float)):
+            try:
+                price = float(price)
+            except (TypeError, ValueError):
                 continue
 
             if price <= 0:
                 continue
 
-            candidates.append(float(price))
+            candidates[category].append(price)
 
-        return min(candidates) if candidates else None
+        format_name = normalize(screening_format)
+
+        if "superscreen" in format_name:
+            preferred_order = [
+                "adult superscreen",
+                "adult",
+            ]
+        else:
+            preferred_order = [
+                "adult",
+                "adult superscreen",
+            ]
+
+        for category in preferred_order:
+            if candidates[category]:
+                return min(candidates[category])
+
+        return None
 
     def close(self):
         """Close the underlying HTTP session."""
