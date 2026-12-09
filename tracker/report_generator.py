@@ -4,7 +4,7 @@ import csv
 import html
 import os
 import sqlite3
-from pathlib import Path
+from pathlib import Paths
 
 
 def build_report(database_path, output_dir, run_id=None):
