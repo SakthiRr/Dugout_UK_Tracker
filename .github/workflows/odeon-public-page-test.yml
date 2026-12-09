@@ -1,0 +1,70 @@
+
+name: ODEON Public Page Access Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-public-pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install request library
+        run: pip install "curl-cffi>=0.17.1,<1"
+
+      - name: Test public ODEON pages
+        run: |
+          python - <<'PY'
+          from curl_cffi import requests
+          from bs4 import BeautifulSoup
+          import time
+
+          urls = [
+              "https://www.odeon.co.uk/",
+              "https://www.odeon.co.uk/cinemas/",
+              "https://www.odeon.co.uk/whats-on/"
+          ]
+
+          session = requests.Session(impersonate="chrome150")
+
+          for url in urls:
+              print("\n" + "=" * 55)
+              print("TEST_URL:", url)
+
+              try:
+                  response = session.get(
+                      url,
+                      timeout=25,
+                      allow_redirects=True
+                  )
+
+                  print("STATUS:", response.status_code)
+                  print("FINAL_URL:", response.url)
+                  print("SERVER:", response.headers.get("server", "unknown"))
+                  print("CF_RAY:", response.headers.get("cf-ray", "none"))
+                  print("CONTENT_TYPE:", response.headers.get("content-type", "unknown"))
+
+                  soup = BeautifulSoup(response.text, "html.parser")
+                  print("PAGE_TITLE:", soup.title.get_text(strip=True) if soup.title else "Not found")
+                  print("PAGE_SIZE:", len(response.text))
+
+                  if response.status_code == 200:
+                      print("RESULT: PUBLIC_PAGE_ACCESSIBLE")
+                  elif response.status_code == 403:
+                      print("RESULT: BLOCKED_BY_SERVER_OR_CLOUDFLARE")
+                  else:
+                      print("RESULT: CHECK_STATUS")
+
+              except Exception as error:
+                  print("REQUEST_ERROR:", str(error))
+
+              time.sleep(2)
+
+          session.close()
+          PY
