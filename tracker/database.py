@@ -18,8 +18,28 @@ OPERATORS = [
     ("Omniplex", "omniplex"),
 ]
 
+TICKET_PRICE_COLUMNS = {
+    "ticket_type_id": "TEXT",
+    "long_description": "TEXT",
+    "ticket_category": "TEXT",
+    "ticket_type_code": "TEXT",
+    "is_child_ticket": "INTEGER",
+    "area_category_id": "TEXT",
+    "price_excluding_tax_pence": "INTEGER",
+    "tax_pence": "INTEGER",
+    "is_default": "INTEGER",
+    "restrictions_json": "TEXT",
+    "restricted_to_members": "INTEGER",
+    "third_party_member_scheme_id": "TEXT",
+    "voucher_type_codes_json": "TEXT",
+    "discount_id": "TEXT",
+    "discount_json": "TEXT",
+    "raw_metadata_json": "TEXT",
+}
+
 
 class Database:
+
     def __init__(self, db_path=DATABASE_FILE):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,38 +79,52 @@ class Database:
         self.seed_operators()
 
     def apply_migrations(self):
-        """
-        Safely add source film metadata to existing databases.
-        Existing records and columns are preserved.
-        """
+        """Apply additive, repeatable migrations without losing history."""
+
         with self.session() as connection:
-            columns = {
+            source_columns = {
                 row["name"]
                 for row in connection.execute(
                     "PRAGMA table_info(screening_sources)"
                 ).fetchall()
             }
 
-            if "source_film_id" not in columns:
-                connection.execute(
-                    """
-                    ALTER TABLE screening_sources
-                    ADD COLUMN source_film_id TEXT
-                    """
-                )
+            for name in (
+                "source_film_id",
+                "source_movie_title",
+            ):
+                if name not in source_columns:
+                    connection.execute(
+                        f"ALTER TABLE screening_sources "
+                        f"ADD COLUMN {name} TEXT"
+                    )
 
-            if "source_movie_title" not in columns:
-                connection.execute(
-                    """
-                    ALTER TABLE screening_sources
-                    ADD COLUMN source_movie_title TEXT
-                    """
-                )
+            ticket_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(ticket_prices)"
+                ).fetchall()
+            }
+
+            for name, sql_type in TICKET_PRICE_COLUMNS.items():
+                if name not in ticket_columns:
+                    connection.execute(
+                        f"ALTER TABLE ticket_prices "
+                        f"ADD COLUMN {name} {sql_type}"
+                    )
 
             connection.execute(
                 """
                 INSERT INTO schema_migrations (version)
                 VALUES (1)
+                ON CONFLICT(version) DO NOTHING
+                """
+            )
+
+            connection.execute(
+                """
+                INSERT INTO schema_migrations (version)
+                VALUES (2)
                 ON CONFLICT(version) DO NOTHING
                 """
             )
@@ -156,10 +190,17 @@ class Database:
                 "PRAGMA foreign_key_check"
             ).fetchall()
 
-            columns = {
+            source_columns = {
                 row["name"]
                 for row in connection.execute(
                     "PRAGMA table_info(screening_sources)"
+                ).fetchall()
+            }
+
+            ticket_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(ticket_prices)"
                 ).fetchall()
             }
 
@@ -168,10 +209,15 @@ class Database:
                 "integrity": integrity,
                 "foreign_key_errors": len(foreign_keys),
                 "source_film_id_column": (
-                    "source_film_id" in columns
+                    "source_film_id" in source_columns
                 ),
                 "source_movie_title_column": (
-                    "source_movie_title" in columns
+                    "source_movie_title" in source_columns
+                ),
+                "ticket_metadata_columns": sorted(
+                    ticket_columns.intersection(
+                        TICKET_PRICE_COLUMNS
+                    )
                 ),
             }
 
