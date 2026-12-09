@@ -71,32 +71,49 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Restore previous tracking database
+      - name: Restore latest available tracking database
         id: restore
         shell: bash
         run: |
           mkdir -p data
 
-          PREVIOUS_RUN_ID=$(gh api \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/manual-tracking.yml/runs?status=success&per_page=1" \
-            --jq '.workflow_runs[0].id // empty')
+          RUN_IDS=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/manual-tracking.yml/runs?per_page=20" \
+            --jq '.workflow_runs[].id')
 
-          if [ -n "$PREVIOUS_RUN_ID" ]; then
-            echo "Previous successful run: $PREVIOUS_RUN_ID"
+          RESTORED=false
 
-            gh run download "$PREVIOUS_RUN_ID" \
-              --name universal-uk-tracker-database \
-              --dir data \
-              --repo "$GITHUB_REPOSITORY"
-
-            if [ ! -f data/tracker.db ]; then
-              echo "ERROR: Previous database artifact was not restored."
-              exit 1
+          for RUN_ID in $RUN_IDS; do
+            if [ "$RUN_ID" = "$GITHUB_RUN_ID" ]; then
+              continue
             fi
 
-            echo "Previous tracking database restored."
+            RESTORE_DIR="data/restore-$RUN_ID"
+            mkdir -p "$RESTORE_DIR"
+
+            echo "Checking previous run: $RUN_ID"
+
+            if gh run download "$RUN_ID" \
+              --name universal-uk-tracker-database \
+              --dir "$RESTORE_DIR" \
+              --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
+
+              if [ -f "$RESTORE_DIR/tracker.db" ]; then
+                cp "$RESTORE_DIR/tracker.db" data/tracker.db
+                echo "Database restored from run: $RUN_ID"
+                RESTORED=true
+                rm -rf "$RESTORE_DIR"
+                break
+              fi
+            fi
+
+            rm -rf "$RESTORE_DIR"
+          done
+
+          if [ "$RESTORED" = true ]; then
+            echo "Previous tracking history restored."
           else
-            echo "No previous successful tracking run found."
+            echo "No previous database artifact found."
             echo "A new database will be created."
           fi
 
