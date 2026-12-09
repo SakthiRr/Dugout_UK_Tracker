@@ -1,8 +1,6 @@
-
 import json
 import re
 import time
-from collections import Counter
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -13,26 +11,33 @@ from tracker.movies import normalize_title
 
 
 HOME_URL = "https://www.odeon.co.uk/my-account/"
-API_BASE = "https://vwc.odeon.co.uk/WSVistaWebClient/ocapi/v1/"
+FALLBACK_API_BASE = (
+    "https://vwc.odeon.co.uk/WSVistaWebClient/ocapi/v1/"
+)
 
 UK_TZ = ZoneInfo("Europe/London")
 REQUEST_TIMEOUT = 30
 REQUEST_GAP_SECONDS = 0.5
 MAX_ATTEMPTS = 3
 
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/140.0.0.0 Safari/537.36"
-)
-
 
 def extract_initial_data(html):
-    marker = html.find("window.initialData")
-    start = html.find("{", marker)
+    match = re.search(
+        r"window\.initialData\s*=",
+        html,
+    )
 
-    if marker < 0 or start < 0:
-        raise RuntimeError("ODEON bootstrap data was not found.")
+    if not match:
+        raise RuntimeError(
+            "ODEON bootstrap data was not found."
+        )
+
+    start = html.find("{", match.end())
+
+    if start < 0:
+        raise RuntimeError(
+            "ODEON bootstrap JSON was not found."
+        )
 
     depth = 0
     quoted = False
@@ -48,17 +53,24 @@ def extract_initial_data(html):
                 escaped = True
             elif char == '"':
                 quoted = False
+
         elif char == '"':
             quoted = True
+
         elif char == "{":
             depth += 1
+
         elif char == "}":
             depth -= 1
 
             if depth == 0:
-                return json.loads(html[start:end + 1])
+                return json.loads(
+                    html[start:end + 1]
+                )
 
-    raise RuntimeError("ODEON bootstrap data was incomplete.")
+    raise RuntimeError(
+        "ODEON bootstrap data was incomplete."
+    )
 
 
 def read_text(value):
@@ -66,7 +78,12 @@ def read_text(value):
         return value.strip()
 
     if isinstance(value, dict):
-        for key in ("text", "name", "label", "value"):
+        for key in (
+            "text",
+            "name",
+            "label",
+            "value",
+        ):
             result = value.get(key)
 
             if isinstance(result, str) and result.strip():
@@ -75,7 +92,11 @@ def read_text(value):
     return ""
 
 
-def matching_movie(source_title, requested_title, aliases=None):
+def matching_movie(
+    source_title,
+    requested_title,
+    aliases=None,
+):
     source = normalize_title(source_title)
 
     targets = {
@@ -147,11 +168,18 @@ class OdeonCollector(CinemaCollector):
     operator_code = "odeon"
 
     def __init__(self):
-        self.session = requests.Session(impersonate="chrome")
+        # Keep the browser fingerprint and generated headers consistent.
+        self.session = requests.Session(
+            impersonate="chrome150"
+        )
+
         self.headers = None
+        self.api_base = None
         self._venues = None
 
         self.diagnostics = {
+            "bootstrap_status": None,
+            "api_base": None,
             "requests_attempted": 0,
             "requests_successful": 0,
             "requests_failed": 0,
@@ -170,21 +198,56 @@ class OdeonCollector(CinemaCollector):
             HOME_URL,
             timeout=REQUEST_TIMEOUT,
             headers={
-                "User-Agent": USER_AGENT,
+                "Accept": (
+                    "text/html,application/xhtml+xml,"
+                    "application/xml;q=0.9,image/avif,"
+                    "image/webp,*/*;q=0.8"
+                ),
                 "Accept-Language": "en-GB,en;q=0.9",
+                "Upgrade-Insecure-Requests": "1",
             },
         )
 
-        response.raise_for_status()
+        self.diagnostics["bootstrap_status"] = (
+            response.status_code
+        )
+
+        if response.status_code != 200:
+            preview = (
+                response.text or ""
+            ).replace("\n", " ")[:250]
+
+            raise RuntimeError(
+                "ODEON bootstrap request failed: "
+                f"HTTP {response.status_code}; "
+                f"URL: {HOME_URL}; "
+                f"response: {preview}"
+            )
 
         data = extract_initial_data(response.text)
-        api = data.get("api", {})
+        api = data.get("api") or {}
 
         token = api.get("authToken")
         region = api.get("regionCode") or "UK"
 
         if not isinstance(token, str) or not token:
-            raise RuntimeError("ODEON guest token was not found.")
+            raise RuntimeError(
+                "ODEON guest token was not found "
+                "in the bootstrap data."
+            )
+
+        api_url = api.get("apiUrl")
+
+        if isinstance(api_url, str) and api_url.strip():
+            base = api_url.strip().rstrip("/")
+
+            if not base.endswith("/ocapi/v1"):
+                base += "/ocapi/v1"
+
+            self.api_base = base + "/"
+
+        else:
+            self.api_base = FALLBACK_API_BASE
 
         self.headers = {
             "Authorization": f"Bearer {token}",
@@ -192,13 +255,18 @@ class OdeonCollector(CinemaCollector):
             "Accept": "application/json",
             "Origin": "https://www.odeon.co.uk",
             "Referer": HOME_URL,
-            "User-Agent": USER_AGENT,
+            "Accept-Language": "en-GB,en;q=0.9",
         }
+
+        self.diagnostics["api_base"] = self.api_base
+
+        print("ODEON_BOOTSTRAP_SUCCESS")
+        print("ODEON_API_BASE:", self.api_base)
 
     def _get(self, path, params=None):
         self._connect()
 
-        url = API_BASE + path.lstrip("/")
+        url = self.api_base + path.lstrip("/")
 
         for attempt in range(MAX_ATTEMPTS):
             self.diagnostics["requests_attempted"] += 1
@@ -215,23 +283,53 @@ class OdeonCollector(CinemaCollector):
                 and attempt < MAX_ATTEMPTS - 1
             ):
                 self.diagnostics["request_retries"] += 1
-                time.sleep(2 * (attempt + 1))
+
+                wait_seconds = 2 * (attempt + 1)
+
+                print(
+                    "ODEON_RETRY:",
+                    path,
+                    response.status_code,
+                    "waiting",
+                    wait_seconds,
+                    "seconds",
+                )
+
+                time.sleep(wait_seconds)
                 continue
 
             if response.status_code != 200:
                 self.diagnostics["requests_failed"] += 1
+
+                preview = (
+                    response.text or ""
+                ).replace("\n", " ")[:200]
+
                 raise RuntimeError(
                     f"ODEON API HTTP {response.status_code}: "
-                    f"{path}"
+                    f"{path}; response: {preview}"
                 )
 
             self.diagnostics["requests_successful"] += 1
-            return response.json()
 
-        raise RuntimeError("ODEON maximum retries exceeded.")
+            try:
+                return response.json()
+            except ValueError as error:
+                raise RuntimeError(
+                    f"ODEON returned invalid JSON for {path}."
+                ) from error
+
+        self.diagnostics["requests_failed"] += 1
+
+        raise RuntimeError(
+            f"ODEON maximum retries exceeded: {path}"
+        )
 
     @staticmethod
     def _items(payload, *keys):
+        if not isinstance(payload, dict):
+            return []
+
         for key in keys:
             value = payload.get(key)
 
@@ -243,7 +341,12 @@ class OdeonCollector(CinemaCollector):
     def discover_venues(self):
         payload = self._get("sites")
 
-        sites = self._items(payload, "sites", "items", "value")
+        sites = self._items(
+            payload,
+            "sites",
+            "items",
+            "value",
+        )
 
         venues = []
 
@@ -304,7 +407,10 @@ class OdeonCollector(CinemaCollector):
 
         self._venues = venues
 
-        print("ODEON_VENUES_DISCOVERED:", len(venues))
+        print(
+            "ODEON_VENUES_DISCOVERED:",
+            len(venues),
+        )
 
         return venues
 
@@ -316,7 +422,9 @@ class OdeonCollector(CinemaCollector):
         aliases=None,
     ):
         if not normalize_title(movie_title):
-            raise ValueError("A valid movie title is required.")
+            raise ValueError(
+                "A valid movie title is required."
+            )
 
         start = datetime.strptime(
             start_date,
@@ -342,12 +450,18 @@ class OdeonCollector(CinemaCollector):
         while current_date <= end:
             business_date = current_date.isoformat()
 
-            print("ODEON_DATE_STARTED:", business_date)
+            print(
+                "ODEON_DATE_STARTED:",
+                business_date,
+            )
 
             for venue in self._venues:
                 try:
                     payload = self._get(
-                        f"showtimes/by-business-date/{business_date}",
+                        (
+                            "showtimes/by-business-date/"
+                            f"{business_date}"
+                        ),
                         params={
                             "siteIds": venue.source_venue_id,
                         },
@@ -380,9 +494,10 @@ class OdeonCollector(CinemaCollector):
                         if match:
                             films_by_id[str(film_id)] = {
                                 "title": source_title,
-                                "language": extract_language(film)
-                                or match["language"],
-                                "metadata": film,
+                                "language": (
+                                    extract_language(film)
+                                    or match["language"]
+                                ),
                             }
 
                     showtimes = self._items(
@@ -400,7 +515,9 @@ class OdeonCollector(CinemaCollector):
 
                         film_id = show.get("filmId")
 
-                        film = films_by_id.get(str(film_id))
+                        film = films_by_id.get(
+                            str(film_id)
+                        )
 
                         if not film:
                             continue
@@ -422,7 +539,10 @@ class OdeonCollector(CinemaCollector):
                             continue
 
                         start_datetime = datetime.fromisoformat(
-                            str(starts_at).replace("Z", "+00:00")
+                            str(starts_at).replace(
+                                "Z",
+                                "+00:00",
+                            )
                         )
 
                         if start_datetime.tzinfo is None:
@@ -441,7 +561,9 @@ class OdeonCollector(CinemaCollector):
 
                         screening_format = (
                             read_text(show.get("format"))
-                            or read_text(show.get("screeningFormat"))
+                            or read_text(
+                                show.get("screeningFormat")
+                            )
                             or None
                         )
 
@@ -452,7 +574,9 @@ class OdeonCollector(CinemaCollector):
                             screening_date=(
                                 start_datetime.date().isoformat()
                             ),
-                            start_time=start_datetime.strftime("%H:%M"),
+                            start_time=start_datetime.strftime(
+                                "%H:%M"
+                            ),
                             format=screening_format,
                             language=language,
                             booking_url=(
@@ -476,17 +600,27 @@ class OdeonCollector(CinemaCollector):
                         f"{str(error)[:250]}"
                     )
 
-                    self.diagnostics["errors"].append(message)
+                    self.diagnostics["errors"].append(
+                        message
+                    )
 
-                    print("ODEON_REQUEST_ERROR:", message)
+                    print(
+                        "ODEON_REQUEST_ERROR:",
+                        message,
+                    )
 
                 time.sleep(REQUEST_GAP_SECONDS)
 
-            print("ODEON_DATE_COMPLETED:", business_date)
+            print(
+                "ODEON_DATE_COMPLETED:",
+                business_date,
+            )
 
             current_date += timedelta(days=1)
 
-        self.diagnostics["matching_showtimes"] = len(discovered)
+        self.diagnostics["matching_showtimes"] = len(
+            discovered
+        )
 
         output = dict(self.diagnostics)
         output["matched_languages"] = sorted(
@@ -495,7 +629,11 @@ class OdeonCollector(CinemaCollector):
 
         print(
             "ODEON_DIAGNOSTICS:",
-            json.dumps(output, ensure_ascii=False, default=str),
+            json.dumps(
+                output,
+                ensure_ascii=False,
+                default=str,
+            ),
         )
 
         return list(discovered.values())
