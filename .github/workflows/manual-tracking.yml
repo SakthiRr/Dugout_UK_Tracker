@@ -136,12 +136,26 @@ jobs:
           fi
 
       - name: Run cinema tracking
+        id: tracking
         run: |
           python -m tracker.cli --database data/tracker.db run \
             --operator "$OPERATOR" \
             --movie "$MOVIE_TITLE" \
             --start-date "$START_DATE" \
             --end-date "$END_DATE"
+
+      - name: Generate HTML and CSV reports
+        id: reports
+        if: always() && steps.restore.outcome == 'success'
+        run: |
+          if [ -f data/tracker.db ]; then
+            python -m tracker.report_generator \
+              --database data/tracker.db \
+              --output-dir data/reports
+          else
+            echo "Database not found. Reports skipped."
+            exit 1
+          fi
 
       - name: Checkpoint SQLite database
         if: always() && steps.restore.outcome == 'success'
@@ -158,3 +172,12 @@ jobs:
           path: data/tracker.db
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload HTML and CSV reports
+        if: always() && steps.reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dugout-uk-tracker-reports
+          path: data/reports/*
+          if-no-files-found: error
+          retention-days: 90
