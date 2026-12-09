@@ -15,8 +15,9 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install request library
-        run: pip install "curl-cffi>=0.17.1,<1"
+      - name: Install dependencies
+        run: |
+          pip install "curl-cffi>=0.17.1,<1" "beautifulsoup4>=4.12,<5"
 
       - name: Test public ODEON pages
         run: |
