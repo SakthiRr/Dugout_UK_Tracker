@@ -247,9 +247,31 @@ class CollectorRunner:
         run_id,
         price_result,
     ):
-        """Save one ticket-price snapshot."""
+        """
+        Save every ticket category, price, booking fee
+        and available ticket metadata.
+        """
 
         captured_at = price_result.get("captured_at")
+
+        def to_pence(value):
+            if value is None:
+                return None
+
+            try:
+                return round(float(value) * 100)
+            except (TypeError, ValueError):
+                return None
+
+        def to_json(value):
+            if value is None:
+                return None
+
+            return json.dumps(
+                value,
+                ensure_ascii=False,
+                default=str,
+            )
 
         with self.database.session() as connection:
             cursor = connection.execute(
@@ -274,33 +296,22 @@ class CollectorRunner:
             )
 
             snapshot_id = cursor.lastrowid
-
             records = []
 
             for item in price_result.get("ticket_prices", []):
-                price = item.get("price_including_tax")
-
-                if price is None:
+                if not isinstance(item, dict):
                     continue
 
-                try:
-                    price_pence = round(float(price) * 100)
-                except (TypeError, ValueError):
+                price_pence = to_pence(
+                    item.get("price_including_tax")
+                )
+
+                if price_pence is None or price_pence < 0:
                     continue
 
-                if price_pence < 0:
-                    continue
-
-                fee = item.get("booking_fee_including_tax")
-
-                try:
-                    fee_pence = (
-                        round(float(fee) * 100)
-                        if fee is not None
-                        else 0
-                    )
-                except (TypeError, ValueError):
-                    fee_pence = 0
+                fee_pence = to_pence(
+                    item.get("booking_fee_including_tax")
+                )
 
                 ticket_type = (
                     item.get("name")
@@ -308,14 +319,51 @@ class CollectorRunner:
                     or "Unknown"
                 )
 
-                records.append(
-                    (
-                        snapshot_id,
-                        str(ticket_type),
-                        price_pence,
-                        max(0, fee_pence),
-                    )
+                child_value = item.get("is_child_ticket")
+                default_value = item.get("is_default")
+                restricted_value = item.get(
+                    "restricted_to_members"
                 )
+
+                records.append((
+                    snapshot_id,
+                    str(ticket_type),
+                    price_pence,
+                    max(0, fee_pence or 0),
+                    item.get("ticket_type_id"),
+                    item.get("long_description"),
+                    item.get("ticket_category"),
+                    item.get("ticket_type_code"),
+                    (
+                        int(bool(child_value))
+                        if child_value is not None else None
+                    ),
+                    item.get("area_category_id"),
+                    to_pence(item.get("price_excluding_tax")),
+                    to_pence(item.get("tax")),
+                    (
+                        int(bool(default_value))
+                        if default_value is not None else None
+                    ),
+                    to_json(item.get("restrictions")),
+                    (
+                        int(bool(restricted_value))
+                        if restricted_value is not None else None
+                    ),
+                    (
+                        str(item["third_party_member_scheme_id"])
+                        if item.get("third_party_member_scheme_id")
+                        is not None else None
+                    ),
+                    to_json(item.get("voucher_type_codes")),
+                    (
+                        str(item["discount_id"])
+                        if item.get("discount_id") is not None
+                        else None
+                    ),
+                    to_json(item.get("discount")),
+                    to_json(item.get("raw_metadata")),
+                ))
 
             if records:
                 connection.executemany(
@@ -324,11 +372,61 @@ class CollectorRunner:
                         price_snapshot_id,
                         ticket_type,
                         price_pence,
-                        booking_fee_pence
+                        booking_fee_pence,
+                        ticket_type_id,
+                        long_description,
+                        ticket_category,
+                        ticket_type_code,
+                        is_child_ticket,
+                        area_category_id,
+                        price_excluding_tax_pence,
+                        tax_pence,
+                        is_default,
+                        restrictions_json,
+                        restricted_to_members,
+                        third_party_member_scheme_id,
+                        voucher_type_codes_json,
+                        discount_id,
+                        discount_json,
+                        raw_metadata_json
                     )
-                    VALUES (?, ?, ?, ?)
+                    VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    )
                     """,
                     records,
+                )
+
+            raw_payload = price_result.get("raw_payload")
+
+            if raw_payload is not None:
+                operator = connection.execute(
+                    """
+                    SELECT id
+                    FROM operators
+                    WHERE code = 'cineworld'
+                    """
+                ).fetchone()
+
+                connection.execute(
+                    """
+                    INSERT INTO raw_responses (
+                        run_id,
+                        operator_id,
+                        source_url,
+                        content_type,
+                        payload
+                    )
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        run_id,
+                        operator["id"] if operator else None,
+                        price_result.get("source_url"),
+                        "application/json",
+                        to_json(raw_payload),
+                    ),
                 )
 
         return snapshot_id, len(records)
@@ -344,7 +442,7 @@ class CollectorRunner:
         Save an indicative gross estimate.
 
         Calculation:
-        sold-status seats x unrestricted default Adult ticket price.
+        sold-status seats x qualifying Adult face price.
 
         This is not confirmed ticket revenue.
         """
@@ -376,8 +474,8 @@ class CollectorRunner:
 
         calculation_basis = (
             "Indicative proxy: sold-status seats multiplied by "
-            "unrestricted default Adult ticket face price. "
-            "Not confirmed ticket revenue."
+            "the unrestricted default Adult or Adult Superscreen "
+            "ticket face price. Not confirmed ticket revenue."
         )
 
         with self.database.session() as connection:
@@ -579,10 +677,18 @@ class CollectorRunner:
                     and price_result.get("success")
                     and callable(get_adult_price)
                 ):
-                    adult_price = get_adult_price(price_result)
+                    # The show format is passed when available.
+                    # If unavailable, the selector uses Adult first
+                    # and Adult Superscreen as its fallback.
+                    adult_price = get_adult_price(
+                        price_result,
+                        screening_format=getattr(
+                            show,
+                            "format",
+                            None,
+                        ),
+                    )
 
-                    # Diagnostic only: do not change the selector or
-                    # save an alternative price automatically.
                     if adult_price is None:
                         diagnostic_rows = []
 
@@ -596,15 +702,24 @@ class CollectorRunner:
                             ticket_name = str(
                                 ticket.get("name") or ""
                             ).strip()
+
                             ticket_price = ticket.get(
                                 "price_including_tax"
                             )
 
                             rejected_by = []
 
-                            if ticket_name.casefold() != "adult":
+                            normalized_name = (
+                                ticket_name.casefold()
+                            )
+
+                            if normalized_name not in (
+                                "adult",
+                                "adult superscreen",
+                            ):
                                 rejected_by.append(
-                                    "ticket name is not exactly Adult"
+                                    "not an Adult or Adult Superscreen "
+                                    "category"
                                 )
 
                             if ticket.get("is_default") is not True:
@@ -695,8 +810,9 @@ class CollectorRunner:
                         summary["gross_estimates_saved"] += 1
                     else:
                         summary["errors"].append(
-                            f"{source_id}: Standard Adult price "
-                            "unavailable; gross estimate skipped."
+                            f"{source_id}: qualifying Adult or "
+                            "Adult Superscreen price unavailable; "
+                            "gross estimate skipped."
                         )
 
             except Exception as error:
