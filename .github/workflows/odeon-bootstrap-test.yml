@@ -1,0 +1,155 @@
+
+name: ODEON Bootstrap Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-odeon-access:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install curl-cffi
+        run: pip install "curl-cffi>=0.17.1,<1"
+
+      - name: Test ODEON bootstrap with two Chrome profiles
+        run: |
+          python - <<'PY'
+          import json
+          import re
+          from urllib.parse import urlparse
+          from curl_cffi import requests
+
+          HOME = "https://www.odeon.co.uk/my-account/"
+
+          def extract_initial_data(html):
+              match = re.search(r"window\.initialData\s*=", html)
+              if not match:
+                  return None
+
+              start = html.find("{", match.end())
+              if start < 0:
+                  return None
+
+              depth = 0
+              quoted = False
+              escaped = False
+
+              for end in range(start, len(html)):
+                  char = html[end]
+
+                  if quoted:
+                      if escaped:
+                          escaped = False
+                      elif char == "\\":
+                          escaped = True
+                      elif char == '"':
+                          quoted = False
+                  elif char == '"':
+                      quoted = True
+                  elif char == "{":
+                      depth += 1
+                  elif char == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return json.loads(html[start:end + 1])
+
+              return None
+
+          for profile in ("chrome150", "chrome"):
+              print("\nPROFILE:", profile)
+
+              try:
+                  session = requests.Session(impersonate=profile)
+
+                  response = session.get(
+                      HOME,
+                      timeout=30,
+                      headers={
+                          "Accept": "text/html,application/xhtml+xml,"
+                                    "application/xml;q=0.9,*/*;q=0.8",
+                          "Accept-Language": "en-GB,en;q=0.9",
+                          "Upgrade-Insecure-Requests": "1",
+                      },
+                  )
+
+                  print("BOOTSTRAP_STATUS:", response.status_code)
+                  print("SERVER:", response.headers.get("server", "unknown"))
+                  print("CF_RAY:", response.headers.get("cf-ray", "not supplied"))
+
+                  if response.status_code != 200:
+                      print("BOOTSTRAP_RESULT: BLOCKED_OR_UNAVAILABLE")
+                      session.close()
+                      continue
+
+                  data = extract_initial_data(response.text)
+
+                  if not data:
+                      print("INITIAL_DATA: NOT FOUND")
+                      session.close()
+                      continue
+
+                  api = data.get("api") or {}
+                  token = api.get("authToken")
+                  api_url = api.get("apiUrl")
+
+                  print("INITIAL_DATA: FOUND")
+                  print("GUEST_TOKEN:", "FOUND" if token else "MISSING")
+
+                  if not token:
+                      session.close()
+                      continue
+
+                  if not api_url:
+                      api_url = "https://vwc.odeon.co.uk/WSVistaWebClient"
+
+                  base = api_url.rstrip("/")
+                  if not base.endswith("/ocapi/v1"):
+                      base += "/ocapi/v1"
+
+                  print("API_HOST:", urlparse(base).netloc)
+
+                  api_response = session.get(
+                      base + "/sites",
+                      timeout=30,
+                      headers={
+                          "Authorization": "Bearer " + token,
+                          "connect-region-code": api.get("regionCode") or "UK",
+                          "Accept": "application/json",
+                          "Origin": "https://www.odeon.co.uk",
+                          "Referer": HOME,
+                      },
+                  )
+
+                  print("SITES_API_STATUS:", api_response.status_code)
+
+                  if api_response.status_code == 200:
+                      payload = api_response.json()
+                      sites = (
+                          payload.get("sites")
+                          or payload.get("items")
+                          or payload.get("value")
+                          or []
+                      )
+                      print("SITES_RETURNED:", len(sites))
+                      print("RESULT: SUCCESS")
+                  else:
+                      print("RESULT: API_ACCESS_FAILED")
+
+                  session.close()
+
+              except Exception as error:
+                  print("RESULT: ERROR")
+                  print("ERROR_TYPE:", type(error).__name__)
+                  print("ERROR:", str(error)[:300])
+
+          PY
