@@ -28,7 +28,12 @@ jobs:
               sys.exit(1)
 
           url = "https://request.usestring.ai/v1/integrations/odeon/cinemas"
-          body = json.dumps({"query": "ODEON", "limit": 1}).encode("utf-8")
+          body = json.dumps({
+    "query": "ODEON Luxe Leicester Square",
+    "postcode": "WC2H 7JY",
+    "location": "London, United Kingdom",
+    "limit": 5,
+}).encode("utf-8")
           request = urllib.request.Request(
               url,
               data=body,
