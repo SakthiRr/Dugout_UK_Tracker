@@ -151,8 +151,44 @@ class Database:
 
             connection.execute(
                 """
+                CREATE TABLE IF NOT EXISTS availability_summary_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    screening_id INTEGER NOT NULL,
+                    run_id INTEGER NOT NULL,
+                    operator_id INTEGER,
+                    captured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    total_seats INTEGER NOT NULL CHECK (total_seats >= 0),
+                    available_seats INTEGER NOT NULL CHECK (available_seats >= 0),
+                    unavailable_seats INTEGER NOT NULL CHECK (unavailable_seats >= 0),
+                    occupancy_estimate REAL,
+                    is_sold_out INTEGER CHECK (is_sold_out IN (0, 1)),
+                    calculation_basis TEXT,
+                    sales_status TEXT NOT NULL DEFAULT
+                        'AVAILABILITY_DERIVED_ESTIMATE_NOT_CONFIRMED_SALES',
+                    source_url TEXT,
+                    raw_payload_json TEXT,
+                    FOREIGN KEY (screening_id) REFERENCES screenings(id),
+                    FOREIGN KEY (run_id) REFERENCES tracking_runs(id),
+                    FOREIGN KEY (operator_id) REFERENCES operators(id)
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_availability_summary_screening
+                ON availability_summary_snapshots(screening_id, captured_at)
+                """
+            )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_availability_summary_run
+                ON availability_summary_snapshots(run_id)
+                """
+            )
+            connection.execute(
+                """
                 INSERT INTO schema_migrations (version)
-                VALUES (3)
+                VALUES (4)
                 ON CONFLICT(version) DO NOTHING
                 """
             )
