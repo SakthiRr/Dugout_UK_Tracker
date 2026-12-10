@@ -121,10 +121,38 @@ class Database:
                 """
             )
 
+            gross_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(gross_estimates)"
+                ).fetchall()
+            }
+
+            gross_migrations = {
+                "atp_pence": "INTEGER",
+                "atp_category_count": "INTEGER NOT NULL DEFAULT 0",
+                "atp_categories_json": "TEXT",
+            }
+
+            for name, sql_type in gross_migrations.items():
+                if name not in gross_columns:
+                    connection.execute(
+                        f"ALTER TABLE gross_estimates "
+                        f"ADD COLUMN {name} {sql_type}"
+                    )
+
             connection.execute(
                 """
                 INSERT INTO schema_migrations (version)
                 VALUES (2)
+                ON CONFLICT(version) DO NOTHING
+                """
+            )
+
+            connection.execute(
+                """
+                INSERT INTO schema_migrations (version)
+                VALUES (3)
                 ON CONFLICT(version) DO NOTHING
                 """
             )
