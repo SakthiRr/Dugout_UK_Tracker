@@ -312,6 +312,70 @@ class CollectorRunnerTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["screenings_added"], 1)
 
+    def test_availability_summary_is_saved_separately_from_sales(self):
+        run_id = self.database.create_tracking_run(
+            run_type="manual",
+            notes="ODEON availability fallback test",
+        )
+        venue = CinemaVenue(
+            source_venue_id="001",
+            name="ODEON Test",
+            city="London",
+        )
+        cinema_id = self.runner._get_or_create_cinema("odeon", venue)
+        show = MovieShow(
+            source_screening_id="ODEON-SHOW-1",
+            source_venue_id="001",
+            movie_title="King",
+            screening_date="2026-12-24",
+            start_time="19:00",
+        )
+        screening_id, _ = self.runner._save_screening(
+            self.movie_id, "odeon", show, cinema_id
+        )
+
+        saved = self.runner._save_availability_summary(
+            screening_id,
+            run_id,
+            {
+                "success": True,
+                "captured_at": "2026-12-10T12:00:00+00:00",
+                "total_seats": 100,
+                "available_seats": 60,
+                "unavailable_seats": 40,
+                "occupancy_estimate": 40.0,
+                "is_sold_out": False,
+                "calculation_basis": "overall_seat_summary",
+                "sales_status": "AVAILABILITY_DERIVED_ESTIMATE_NOT_CONFIRMED_SALES",
+                "source_url": "https://example.test/availability",
+                "raw_payload": {"seatSummary": {"totalCount": 100, "availableCount": 60}},
+            },
+            operator_code="odeon",
+        )
+
+        self.assertTrue(saved)
+        self.assertEqual(self.count_rows("availability_summary_snapshots"), 1)
+        self.assertEqual(self.count_rows("seat_snapshots"), 0)
+        self.assertEqual(self.count_rows("screening_observations"), 0)
+        self.assertEqual(self.count_rows("gross_estimates"), 0)
+
+        with self.database.session() as connection:
+            row = connection.execute(
+                """
+                SELECT unavailable_seats, occupancy_estimate, sales_status
+                FROM availability_summary_snapshots
+                WHERE run_id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+
+        self.assertEqual(row["unavailable_seats"], 40)
+        self.assertEqual(row["occupancy_estimate"], 40.0)
+        self.assertEqual(
+            row["sales_status"],
+            "AVAILABILITY_DERIVED_ESTIMATE_NOT_CONFIRMED_SALES",
+        )
+
     def test_unknown_movie_is_rejected(self):
         with self.assertRaises(ValueError):
             self.runner.run(
