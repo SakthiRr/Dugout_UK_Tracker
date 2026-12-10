@@ -69,6 +69,14 @@ jobs:
           print("RESPONSE_FORMAT: JSON")
           if isinstance(payload, dict):
               print("TOP_LEVEL_KEYS:", ", ".join(sorted(payload.keys())))
+              for diagnostic_field in ("integration", "warnings", "failures", "attemptTotals", "attempts", "requests", "billing", "traceId"):
+                  if diagnostic_field in payload:
+                      diagnostic_value = payload[diagnostic_field]
+                      print(f"DIAGNOSTIC_{diagnostic_field.upper()}:", json.dumps(diagnostic_value, ensure_ascii=False, default=str)[:2500])
+              data_value = payload.get("data")
+              print("DATA_TYPE:", type(data_value).__name__)
+              if isinstance(data_value, dict):
+                  print("DATA_KEYS:", ", ".join(sorted(data_value.keys())))
               records = None
               for field in ("cinemas", "results", "data", "items"):
                   value = payload.get(field)
