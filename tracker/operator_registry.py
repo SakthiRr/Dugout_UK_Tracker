@@ -91,11 +91,11 @@ class OperatorRegistry:
 
 def create_default_registry():
     from collectors.cineworld_sales import CineworldSalesCollector
-    from collectors.odeon import OdeonCollector
+    from collectors.odeon_sales import OdeonSalesCollector
 
     registry = OperatorRegistry()
 
     registry.register("cineworld", CineworldSalesCollector)
-    registry.register("odeon", OdeonCollector)
+    registry.register("odeon", OdeonSalesCollector)
 
     return registry
