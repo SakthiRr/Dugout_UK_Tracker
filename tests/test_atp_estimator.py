@@ -117,6 +117,80 @@ class EqualWeightATPTests(unittest.TestCase):
         self.assertEqual(result["category_count"], 1)
         self.assertEqual(result["atp_pence"], 1000)
 
+
+    def test_odeon_atp_uses_adult_prices_only_and_keeps_area_prices(self):
+        result = CollectorRunner._calculate_equal_weight_atp({
+            "success": True,
+            "ticket_prices": [
+                {
+                    "ticket_type_id": "adult",
+                    "name": "Adult",
+                    "area_category_id": "standard",
+                    "price_including_tax": 12.99,
+                    "booking_fee_including_tax": 1.00,
+                },
+                {
+                    "ticket_type_id": "adult",
+                    "name": "Adult",
+                    "area_category_id": "standard",
+                    "price_including_tax": 12.99,
+                },
+                {
+                    "ticket_type_id": "adult",
+                    "name": "Adult",
+                    "area_category_id": "premium",
+                    "price_including_tax": 14.99,
+                },
+                {
+                    "ticket_type_id": "adult-superscreen",
+                    "name": "Adult Superscreen",
+                    "area_category_id": "superscreen",
+                    "price_including_tax": 16.99,
+                },
+                {
+                    "ticket_type_id": "child",
+                    "name": "Child",
+                    "price_including_tax": 7.99,
+                },
+                {
+                    "ticket_type_id": "senior",
+                    "name": "Senior",
+                    "price_including_tax": 8.99,
+                },
+                {
+                    "ticket_type_id": "member-adult",
+                    "name": "Adult Member",
+                    "price_including_tax": 5.99,
+                },
+            ],
+        }, operator_code="odeon")
+
+        self.assertEqual(result["category_count"], 3)
+        self.assertEqual(result["atp_pence"], 1499)
+        self.assertEqual(
+            [row["price_pence"] for row in result["categories"]],
+            [1299, 1499, 1699],
+        )
+
+    def test_odeon_atp_fails_when_no_eligible_adult_price_exists(self):
+        result = CollectorRunner._calculate_equal_weight_atp({
+            "success": True,
+            "ticket_prices": [
+                {
+                    "ticket_type_id": "child",
+                    "name": "Child",
+                    "price_including_tax": 8.99,
+                },
+                {
+                    "ticket_type_id": "member-adult",
+                    "name": "Adult Member",
+                    "price_including_tax": 5.99,
+                },
+            ],
+        }, operator_code="odeon")
+
+        self.assertIsNone(result)
+
     def test_failed_or_empty_price_capture_has_no_atp(self):
         self.assertIsNone(
             CollectorRunner._calculate_equal_weight_atp({
