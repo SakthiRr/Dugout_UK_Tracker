@@ -101,7 +101,7 @@ def test_parse_nested_vue_api_collection_shapes():
     films = parse_vue_films({"result": {"films": {"items": [
         {"filmId": "F1", "filmTitle": "Example Movie", "hasSessions": True},
         {"filmId": "F2", "filmTitle": "Other Movie", "hasSessions": True},
-    ]}}, "Example Movie")
+    ]}}}, "Example Movie")
     assert [film["filmId"] for film in films] == ["F1"]
 
     prices = parse_vue_ticket_prices({"result": {"tickets": {"items": [
