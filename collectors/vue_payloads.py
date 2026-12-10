@@ -1,11 +1,12 @@
 """Offline parsers for Vue UK public-page response shapes.
 
-This module deliberately performs no network requests and no booking actions.
-The response shapes are based on third-party research and must be revalidated
-against an authorised source before production collection is enabled.
+No network requests or booking actions are performed here. Supported response
+shapes are based on third-party code research and fixtures; they still require
+validation against a permitted, current Vue data source before production use.
 """
 from datetime import datetime
 from urllib.parse import urljoin
+
 
 from collectors.base import CinemaVenue, MovieShow
 from tracker.movies import normalize_title
@@ -13,13 +14,26 @@ from tracker.movies import normalize_title
 VUE_BASE_URL = "https://www.myvue.com"
 
 
-def _items(payload, *keys):
-    value = payload
-    for key in keys:
+def _at_path(value, path):
+    for key in path:
         if not isinstance(value, dict):
-            return []
+            return None
         value = value.get(key)
-    return value if isinstance(value, list) else []
+    return value
+
+
+def _collection(payload, paths):
+    """Return the first list found at one of the supplied response paths."""
+    for path in paths:
+        value = _at_path(payload, path)
+        if isinstance(value, list):
+            return value
+        if isinstance(value, dict):
+            for key in ("items", "results"):
+                nested = value.get(key)
+                if isinstance(nested, list):
+                    return nested
+    return []
 
 
 def _currency(item):
@@ -33,44 +47,45 @@ def _currency(item):
 
 
 def parse_uk_cinemas(payload):
-    """Return GBP Vue venues only; EUR/unknown currency entries are excluded."""
-    groups = _items(payload, "result")
+    """Return GBP Vue venues only; EUR and unknown currency are excluded."""
+    entries = _collection(payload, (
+        ("result", "cinemas", "items"),
+        ("result", "cinemas"),
+        ("cinemas", "items"),
+        ("cinemas",),
+    ))
+    if not entries:
+        # Compatibility with older grouped fixtures: result=[{cinemas:[...]}].
+        groups = _collection(payload, (("result",),))
+        entries = [
+            cinema
+            for group in groups if isinstance(group, dict)
+            for cinema in (group.get("cinemas") or [])
+        ]
+
     venues = []
-
-    for group in groups:
-        entries = group.get("cinemas", []) if isinstance(group, dict) else []
-        if not isinstance(entries, list):
+    for item in entries:
+        if not isinstance(item, dict) or _currency(item) not in {"GBP", "£", "GBP£"}:
             continue
+        venue_id = item.get("cinemaId") or item.get("id")
+        name = item.get("cinemaName") or item.get("name")
+        if not venue_id or not name:
+            continue
+        address = item.get("address")
+        if isinstance(address, dict):
+            address = ", ".join(
+                str(address.get(key)).strip()
+                for key in ("addressLine1", "addressLine2", "town", "postcode")
+                if address.get(key)
+            )
+        venues.append(CinemaVenue(
+            source_venue_id=str(venue_id),
+            name=str(name).strip(),
+            city=str(item.get("city") or item.get("town") or "") or None,
+            postcode=str(item.get("postcode") or "") or None,
+            address=str(address).strip() if address else None,
+        ))
 
-        for item in entries:
-            if not isinstance(item, dict):
-                continue
-            currency = _currency(item)
-            if currency not in {"GBP", "£", "GBP£"}:
-                continue
-
-            venue_id = item.get("cinemaId") or item.get("id")
-            name = item.get("cinemaName") or item.get("name")
-            if not venue_id or not name:
-                continue
-
-            address = item.get("address")
-            if isinstance(address, dict):
-                address = ", ".join(
-                    str(address.get(k)).strip()
-                    for k in ("addressLine1", "addressLine2", "town", "postcode")
-                    if address.get(k)
-                )
-
-            venues.append(CinemaVenue(
-                source_venue_id=str(venue_id),
-                name=str(name).strip(),
-                city=str(item.get("city") or item.get("town") or "") or None,
-                postcode=str(item.get("postcode") or "") or None,
-                address=str(address).strip() if address else None,
-            ))
-
-    # Preserve source order while removing duplicate venue IDs.
     unique = {}
     for venue in venues:
         unique.setdefault(venue.source_venue_id, venue)
@@ -80,42 +95,50 @@ def parse_uk_cinemas(payload):
 def _title_matches(source_title, requested_title, aliases=None):
     source = normalize_title(source_title or "")
     targets = {normalize_title(requested_title or "")}
-    targets.update(normalize_title(x) for x in (aliases or []))
+    targets.update(normalize_title(value) for value in (aliases or []))
     targets.discard("")
     if not source or not targets:
         return False
     if source in targets:
         return True
 
-    # Vue may append language/version descriptors in brackets.
     import re
     match = re.fullmatch(r"\s*(.*?)\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]\s*", source_title or "")
     return bool(match and normalize_title(match.group(1)) in targets)
 
 
-
 def parse_vue_dates(payload):
-    """Extract advertised dates while retaining only valid ISO date strings."""
+    """Extract unique valid ISO dates from Vue's advertised date response."""
     import re
-    values = payload.get("result") or payload.get("dates") or []
-    if not isinstance(values, list):
-        return []
+    values = _collection(payload, (
+        ("result", "dates", "items"),
+        ("result", "dates"),
+        ("result",),
+        ("dates", "items"),
+        ("dates",),
+    ))
     dates = []
     for value in values:
-        raw = (value.get("date") or value.get("showingDate") if isinstance(value, dict) else value)
+        raw = (value.get("date") or value.get("showingDate")
+               if isinstance(value, dict) else value)
         if isinstance(raw, str):
-            match = re.match(r"^(\\d{4}-\\d{2}-\\d{2})", raw.strip())
+            match = re.match(r"^(\d{4}-\d{2}-\d{2})", raw.strip())
             if match and match.group(1) not in dates:
                 dates.append(match.group(1))
     return dates
 
+
 def parse_vue_films(payload, movie_title, aliases=None):
     """Return matching source film objects without changing their raw fields."""
-    result = payload.get("result", []) if isinstance(payload, dict) else []
-    if not isinstance(result, list):
-        return []
+    films = _collection(payload, (
+        ("result", "films", "items"),
+        ("result", "films"),
+        ("result",),
+        ("films", "items"),
+        ("films",),
+    ))
     return [
-        film for film in result
+        film for film in films
         if isinstance(film, dict)
         and film.get("hasSessions", True)
         and _title_matches(
@@ -127,52 +150,45 @@ def parse_vue_films(payload, movie_title, aliases=None):
     ]
 
 
-def parse_vue_showing_groups(
-    payload,
-    cinema_id,
-    cinema_name,
-    film,
-    requested_title,
-):
+def parse_vue_showing_groups(payload, cinema_id, cinema_name, film, requested_title):
     """Map Vue date-group/session data into Dugout MovieShow records."""
-    groups = payload.get("result", []) if isinstance(payload, dict) else []
-    if not isinstance(groups, list):
-        return []
-
+    groups = _collection(payload, (
+        ("result", "showingGroups", "items"),
+        ("result", "showingGroups"),
+        ("result",),
+        ("showingGroups", "items"),
+        ("showingGroups",),
+    ))
     film_id = str(film.get("filmId") or film.get("id") or "")
-    source_title = str(
-        film.get("filmTitle") or film.get("title") or requested_title
-    )
+    source_title = str(film.get("filmTitle") or film.get("title") or requested_title)
     shows = []
 
     for group in groups:
         if not isinstance(group, dict):
             continue
-        sessions = group.get("sessions", [])
+        sessions = group.get("sessions") or []
         if not isinstance(sessions, list):
             continue
-
         for session in sessions:
             if not isinstance(session, dict):
                 continue
             session_id = session.get("sessionId") or session.get("id")
-            start = session.get("startTime") or session.get("showTimeWithTimeZone")
+            start = (session.get("startTime") or session.get("showingTime")
+                     or session.get("start") or session.get("showTimeWithTimeZone"))
             if not session_id or not start:
                 continue
             try:
                 parsed = datetime.fromisoformat(str(start).replace("Z", "+00:00"))
             except ValueError:
                 continue
-
             attributes = session.get("attributes") or []
             labels = [
-                str(x.get("shortName") or x.get("name"))
-                for x in attributes
-                if isinstance(x, dict) and (x.get("shortName") or x.get("name"))
+                str(item.get("shortName") or item.get("name"))
+                for item in attributes
+                if isinstance(item, dict) and (item.get("shortName") or item.get("name"))
             ]
             booking_path = session.get("bookingUrl") or ""
             booking_url = urljoin(VUE_BASE_URL, booking_path) if booking_path else None
-
             shows.append(MovieShow(
                 source_screening_id=str(session_id),
                 source_venue_id=str(cinema_id),
@@ -186,11 +202,11 @@ def parse_vue_showing_groups(
                 source_film_id=film_id or None,
                 source_movie_title=source_title,
             ))
-
     return shows
 
+
 def parse_vue_seat_map(payload):
-    """Preserve raw Vue seat status; non-zero values are NOT assumed sold."""
+    """Preserve raw seat status; non-zero values are NOT assumed sold."""
     result = payload.get("result", {}) if isinstance(payload, dict) else {}
     rows = result.get("seatRows", []) if isinstance(result, dict) else []
     seats = []
@@ -218,18 +234,19 @@ def parse_vue_seat_map(payload):
 
 def parse_vue_ticket_prices(payload):
     """Extract ticket face prices in GBP pence; preserve ticket metadata."""
-    result = payload.get("result", {}) if isinstance(payload, dict) else {}
-    tickets = result if isinstance(result, list) else []
-    if isinstance(result, dict):
-        for key in ("tickets", "items", "ticketTiers"):
-            if isinstance(result.get(key), list):
-                tickets = result[key]
-                break
-    if not tickets and isinstance(payload, dict):
-        for key in ("tickets", "items", "ticketTiers"):
-            if isinstance(payload.get(key), list):
-                tickets = payload[key]
-                break
+    tickets = _collection(payload, (
+        ("result", "tickets", "items"),
+        ("result", "tickets"),
+        ("result", "ticketTiers", "items"),
+        ("result", "ticketTiers"),
+        ("result", "items"),
+        ("result",),
+        ("tickets", "items"),
+        ("tickets",),
+        ("items",),
+        ("ticketTiers", "items"),
+        ("ticketTiers",),
+    ))
     parsed = []
     for item in tickets:
         if not isinstance(item, dict):
