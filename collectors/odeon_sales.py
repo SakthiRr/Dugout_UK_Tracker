@@ -140,6 +140,7 @@ class OdeonSalesCollector(OdeonCollector):
                 "calculation_basis": calculation_basis,
                 "area_category_summaries": parsed_areas,
                 "sales_status": "AVAILABILITY_DERIVED_ESTIMATE_NOT_CONFIRMED_SALES",
+                "source_url": self.api_base + path,
                 "raw_payload": payload,
             }
         except Exception as error:
