@@ -1,36 +1,46 @@
-# Project scope: Omniplex only
+# Project scope: six UK cinema operators
 
 Updated: 2026-12-11
 
 ## Active tracking scope
 
-The active operator scope for Dugout UK Tracker is now **Omniplex UK only**.
+The active operator scope for Dugout UK Tracker is these six UK cinema operators:
 
-- Track user-selected movies only.
-- Include Omniplex venues in England, Scotland and Northern Ireland.
-- Exclude Republic of Ireland venues and EUR prices.
-- Keep all reporting in GBP.
-- Capture advance bookings/sales only; this is not a general showtime discovery product.
-- Preserve the existing shared SQLite history and common reporting model.
+1. Cineworld
+2. ODEON
+3. Vue
+4. Showcase
+5. The Light
+6. Omniplex
 
-## Existing work
+Track user-selected movies only. This is an advance-booking and ticket-sales tracker, not a general showtime discovery product.
 
-The Omniplex official-source research is recorded in [OMNIPLEX_RESEARCH.md](OMNIPLEX_RESEARCH.md). It identifies 22 UK locations and describes the official booking journey and ticket categories.
+## Geographic and currency scope
 
-The current repository registry has Cineworld and ODEON collectors, but **does not yet contain an Omniplex collector**. Therefore Omniplex is the sole target for the next implementation work, not yet a live/working collector. Do not claim Omniplex tracking is operational until the collector, tests and a real source validation are complete.
+- UK venues only.
+- For Omniplex, include England, Scotland and Northern Ireland; exclude Republic of Ireland venues.
+- Report prices and gross in GBP.
+- Do not mix Republic of Ireland venues or EUR amounts into UK reports.
 
-## Data integrity rules
+## Collector architecture
+
+Each of the six operators has an independent collector, using the common data model and feeding the shared SQLite database and unified reports. Do not combine operators merely because they share a corporate group or ticketing supplier unless a shared interface is proven.
+
+The registry and workflow should expose the six active operators as they become implemented. An operator must not be labelled live until its source, identifiers, seat-state meanings and ticket-price capture have been validated.
+
+## Sales and gross integrity
 
 - Count a seat as confirmed sold only when the official source explicitly identifies it as sold.
-- Keep unavailable, held, house, broken and blocked seats separate.
-- Do not convert unavailable-seat totals into confirmed sales.
-- Capture performance-specific ticket categories and prices; exclude any booking fee from face-value ATP.
-- Estimated gross remains a modelled estimate, not audited revenue.
+- Keep available, unavailable, held, house, broken and blocked states distinct.
+- Never convert unavailable-seat totals into confirmed sales.
+- Capture performance-specific ticket categories and prices; exclude booking fees from face-value ATP.
+- Use the approved equal-weight average of eligible standard ticket categories only when eligibility and prices are consistently captured.
+- Estimated gross is a modelled estimate, not audited revenue.
 
 ## Out of scope
 
-All other cinema operators (including Cineworld, ODEON, Vue, Showcase, The Light, ARC, Picturehouse, Everyman, Curzon, REEL, Merlin, Scott/WTW, Savoy, Parkway and other independents) are out of active rollout scope unless the user changes the scope later. Existing research documents and source code are retained; no historical data or files are deleted.
+ARC Cinema, Picturehouse, Everyman, Curzon, REEL, Merlin, Scott/WTW, Savoy, Parkway, Movie House, Picturedrome, West Coast, Hollywood, SSCV and other independent operators are outside the active rollout scope unless the user changes it. Their existing research/code is retained; no historical data or files are deleted.
 
 ## Cost constraint
 
-Keep the implementation free-only: no paid API, paid integration, VPS or additional monthly subscription.
+Keep implementation free-only: no paid API, paid integration, VPS or additional monthly subscription.
