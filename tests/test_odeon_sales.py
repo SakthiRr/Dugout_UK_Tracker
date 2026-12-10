@@ -1,6 +1,7 @@
 import unittest
 from types import MethodType
 
+from collectors.odeon import OdeonCollector
 from collectors.odeon_sales import OdeonSalesCollector
 
 
@@ -182,6 +183,48 @@ class OdeonSalesCaptureTests(unittest.TestCase):
 
         self.assertFalse(result["success"])
         self.assertEqual(result["reason"], "NO_TICKET_PRICES")
+
+
+    def test_showtime_response_caches_layout_ids_without_live_requests(self):
+        collector = OdeonSalesCollector.__new__(OdeonSalesCollector)
+        collector._layout_by_showtime = {}
+        responses = {
+            "showtimes/by-business-date/2026-12-24": {
+                "showtimes": [
+                    {"id": "show-1", "seatLayoutId": "layout-1"},
+                    {"id": "show-2", "layoutId": "layout-2"},
+                    {"id": "show-3"},
+                ],
+            },
+        }
+
+        original_get = OdeonCollector._get
+
+        def fake_get(self, path, params=None):
+            if path not in responses:
+                raise AssertionError(
+                    f"Unexpected request in offline test: {path}"
+                )
+            return responses[path]
+
+        OdeonCollector._get = fake_get
+        try:
+            payload = collector._get(
+                "showtimes/by-business-date/2026-12-24"
+            )
+        finally:
+            OdeonCollector._get = original_get
+
+        self.assertEqual(payload, responses[
+            "showtimes/by-business-date/2026-12-24"
+        ])
+        self.assertEqual(
+            collector._layout_by_showtime,
+            {
+                "show-1": "layout-1",
+                "show-2": "layout-2",
+            },
+        )
 
 
 if __name__ == "__main__":
