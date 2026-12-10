@@ -23,6 +23,7 @@ on:
         type: choice
         options:
           - cineworld
+          - odeon
 
       start_date:
         description: "Selected screening start date (YYYY-MM-DD)"
