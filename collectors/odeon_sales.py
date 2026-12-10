@@ -38,10 +38,12 @@ class OdeonSalesCollector(OdeonCollector):
 
     @staticmethod
     def _number(value):
-        if value is None:
+        if value is None or isinstance(value, bool):
             return None
         if isinstance(value, dict):
             value = value.get("amount", value.get("value"))
+        if value is None or isinstance(value, bool):
+            return None
         try:
             number = float(value)
         except (TypeError, ValueError):
@@ -348,6 +350,15 @@ class OdeonSalesCollector(OdeonCollector):
                 if not isinstance(fee, dict):
                     fee = {}
 
+                # A price option without a valid tax-inclusive face price
+                # cannot be used for ATP/gross estimation. Do not preserve
+                # malformed values as apparently usable ticket-price rows.
+                price_including_tax = self._number(
+                    price.get("valueIncludingTax")
+                )
+                if price_including_tax is None:
+                    continue
+
                 name = (
                     self._read_area_name(metadata.get("description"))
                     or self._read_area_name(metadata.get("name"))
@@ -403,9 +414,7 @@ class OdeonSalesCollector(OdeonCollector):
                             or metadata.get("areaCategoryId")
                         ) is not None else None
                     ),
-                    "price_including_tax": self._number(
-                        price.get("valueIncludingTax")
-                    ),
+                    "price_including_tax": price_including_tax,
                     "price_excluding_tax": self._number(
                         price.get("valueExcludingTax")
                     ),
