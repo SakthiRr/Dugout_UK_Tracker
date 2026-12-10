@@ -62,7 +62,15 @@ def build_report(database_path, output_dir, run_id=None):
         gross = db.execute("""
             SELECT COUNT(*) AS estimates,
                    SUM(estimated_sold) AS sold,
-                   SUM(estimated_gross_pence) AS gross
+                   SUM(estimated_gross_pence) AS gross,
+                   CASE
+                     WHEN SUM(estimated_sold) > 0
+                     THEN CAST(SUM(estimated_gross_pence) AS REAL)
+                          / SUM(estimated_sold)
+                     ELSE NULL
+                   END AS weighted_atp_pence,
+                   AVG(atp_pence) AS average_screening_atp_pence,
+                   SUM(atp_category_count) AS categories_used
             FROM gross_estimates
             WHERE run_id = ?
         """, (run_id,)).fetchone()
@@ -85,6 +93,23 @@ def build_report(database_path, output_dir, run_id=None):
         metrics = [
             ("Tickets sold", counts.get("sold", 0)),
             ("Estimated gross (GBP)", f"{gross_value:.2f}"),
+            (
+                "Weighted estimated ATP (GBP)",
+                (
+                    f"{gross['weighted_atp_pence'] / 100:.2f}"
+                    if gross["weighted_atp_pence"] is not None
+                    else "N/A"
+                ),
+            ),
+            (
+                "Average screening ATP (GBP)",
+                (
+                    f"{gross['average_screening_atp_pence'] / 100:.2f}"
+                    if gross["average_screening_atp_pence"] is not None
+                    else "N/A"
+                ),
+            ),
+            ("Eligible category entries used", gross["categories_used"] or 0),
             ("House seats", counts.get("house", 0)),
             ("Available seats", counts.get("available", 0)),
             ("Blocked seats", counts.get("blocked", 0)),
@@ -105,7 +130,13 @@ def build_report(database_path, output_dir, run_id=None):
         ]
 
         def display_value(metric, value):
-            if metric == "Estimated gross (GBP)":
+            if metric in (
+                "Estimated gross (GBP)",
+                "Weighted estimated ATP (GBP)",
+                "Average screening ATP (GBP)",
+            ):
+                if value == "N/A":
+                    return value
                 return f"£{float(value):,.2f}"
 
             if metric == "Average occupancy (%)":
@@ -117,7 +148,8 @@ def build_report(database_path, output_dir, run_id=None):
                           "Available seats", "Blocked seats",
                           "Held seats", "Unknown seats",
                           "Screenings captured", "Seat maps captured",
-                          "Price captures", "Gross estimates saved"):
+                          "Price captures", "Gross estimates saved",
+                          "Eligible category entries used"):
                 return f"{int(value):,}"
 
             return str(value)
@@ -133,6 +165,56 @@ def build_report(database_path, output_dir, run_id=None):
             writer = csv.writer(file)
             writer.writerow(["Metric", "Value"])
             writer.writerows(metrics)
+
+        # Screening-level ATP and gross detail for this run.
+        detail_rows = db.execute("""
+            SELECT ge.screening_id,
+                   sc.screening_date,
+                   sc.start_time,
+                   sc.format,
+                   sc.language,
+                   ge.estimated_sold,
+                   ge.atp_pence,
+                   ge.atp_category_count,
+                   ge.estimated_gross_pence,
+                   ge.atp_categories_json
+            FROM gross_estimates ge
+            JOIN screenings sc ON sc.id = ge.screening_id
+            WHERE ge.run_id = ?
+            ORDER BY sc.screening_date, sc.start_time, ge.screening_id
+        """, (run_id,)).fetchall()
+
+        detail_path = output_dir / f"run_{run_id}_screening_atp.csv"
+        with detail_path.open(
+            "w",
+            newline="",
+            encoding="utf-8-sig"
+        ) as file:
+            writer = csv.writer(file)
+            writer.writerow([
+                "Screening ID", "Date", "Start Time", "Format",
+                "Language", "Sold Seats", "ATP GBP",
+                "Eligible Categories", "Estimated Gross GBP",
+                "Eligible Category Price Details JSON",
+            ])
+            for row in detail_rows:
+                writer.writerow([
+                    row["screening_id"],
+                    row["screening_date"],
+                    row["start_time"],
+                    row["format"],
+                    row["language"],
+                    row["estimated_sold"],
+                    (
+                        f"{row['atp_pence'] / 100:.2f}"
+                        if row["atp_pence"] is not None else ""
+                    ),
+                    row["atp_category_count"],
+                    f"{row['estimated_gross_pence'] / 100:.2f}",
+                    row["atp_categories_json"] or "",
+                ])
+
+        print(f"SCREENING_ATP_CSV={detail_path}")
 
         # HTML uses reader-friendly currency and percentage formatting.
         cards = "".join(
@@ -193,8 +275,10 @@ td,th{{font-size:12px;padding:10px 4px}}
 </section>
 <p class="note">
 Estimated gross is an indicative estimate based on sold seats
-multiplied by the qualifying Adult ticket price for the screening
-format. It is not confirmed ticket revenue.
+multiplied by the equal-weight average of eligible standard ticket
+face prices captured for that screening. Booking fees are excluded;
+face prices include tax. Repeated ticket-type/price rows across
+seating areas are counted once. This is not confirmed ticket revenue.
 Seat totals use the latest captured seat map per screening
 in this run.
 Occupancy is calculated from sold and available seats.
