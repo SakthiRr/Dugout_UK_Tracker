@@ -503,7 +503,7 @@ class CollectorRunner:
         return snapshot_id, len(records)
 
     @staticmethod
-    def _calculate_equal_weight_atp(price_result):
+    def _calculate_equal_weight_atp(price_result, operator_code=None):
         """
         Calculate an indicative ATP from the current screening price capture.
 
@@ -511,6 +511,10 @@ class CollectorRunner:
         weight. Duplicate copies of the same ticket type at the same price
         across seating areas are counted once. Different prices for the same
         ticket type remain separate price options.
+
+        For ODEON, only unrestricted Adult ticket types are eligible.
+        Adult prices are retained separately when their face prices differ
+        by seating area/category (for example, standard vs Superscreen).
 
         Booking fees are excluded. Face prices include applicable tax.
         """
@@ -559,6 +563,13 @@ class CollectorRunner:
                 continue
             if any(term in name for term in excluded_name_terms):
                 continue
+
+            # ODEON's public price feed contains child, senior and other
+            # ticket types alongside Adult. Use Adult-only face prices for
+            # its ATP proxy; never silently mix concession prices into it.
+            if str(operator_code or "").strip().casefold() == "odeon":
+                if "adult" not in name.split():
+                    continue
 
             try:
                 price = Decimal(str(item.get("price_including_tax")))
@@ -871,7 +882,8 @@ class CollectorRunner:
                     and price_result.get("success")
                 ):
                     atp_result = self._calculate_equal_weight_atp(
-                        price_result
+                        price_result,
+                        operator_code=collector.operator_code,
                     )
 
                     if atp_result is None:
