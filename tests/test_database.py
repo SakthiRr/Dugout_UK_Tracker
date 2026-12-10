@@ -35,6 +35,22 @@ class DatabaseTests(unittest.TestCase):
 
         self.assertEqual(len(self.database.get_operators()), 7)
 
+    def test_availability_summary_table_is_created_and_migration_is_recorded(self):
+        with self.database.session() as connection:
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(availability_summary_snapshots)"
+                ).fetchall()
+            }
+            migration = connection.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 4"
+            ).fetchone()
+
+        self.assertIn("occupancy_estimate", columns)
+        self.assertIn("sales_status", columns)
+        self.assertIsNotNone(migration)
+
     def test_tracking_run_can_be_created_and_completed(self):
         run_id = self.database.create_tracking_run(
             run_type="manual",
