@@ -2,6 +2,9 @@ from collectors.vue_payloads import (
     parse_uk_cinemas,
     parse_vue_films,
     parse_vue_showing_groups,
+    parse_vue_dates,
+    parse_vue_seat_map,
+    parse_vue_ticket_prices,
 )
 
 
@@ -53,3 +56,35 @@ def test_parse_showing_groups_maps_screening_and_booking_url():
     assert shows[0].format == "Atmos"
     assert shows[0].booking_url.endswith("/book-tickets/summary/10051/F1/S123")
     assert shows[0].source_film_id == "F1"
+
+def test_parse_vue_dates_accepts_strings_and_objects():
+    assert parse_vue_dates({"result": [
+        "2026-12-20T00:00:00",
+        {"date": "2026-12-21T00:00:00"},
+        {"showingDate": "2026-12-20"},
+        "not-a-date",
+    ]}) == ["2026-12-20", "2026-12-21"]
+
+
+def test_parse_vue_seat_map_never_labels_unavailable_as_sold():
+    seats = parse_vue_seat_map({"result": {"seatRows": [{
+        "columns": [
+            {"name": "A1", "seatStatus": 0},
+            {"name": "A2", "seatStatus": 1},
+            {"name": "A3", "seatStatus": "blocked"},
+        ]
+    }]}})
+    assert seats[0]["sales_status"] == "AVAILABLE"
+    assert seats[1]["sales_status"] == "UNKNOWN_NOT_CONFIRMED_SOLD"
+    assert seats[1]["raw_status"] == 1
+    assert seats[2]["sales_status"] == "UNKNOWN_NOT_CONFIRMED_SOLD"
+
+
+def test_parse_vue_ticket_prices_preserves_face_prices_and_restrictions():
+    tickets = parse_vue_ticket_prices({"result": {"tickets": [
+        {"code": "ADULT", "name": "Adult", "priceInCents": 1299},
+        {"code": "MEMBER", "name": "Member", "priceInCents": 999, "memberOnly": True},
+    ]}})
+    assert [x["price_pence"] for x in tickets] == [1299, 999]
+    assert tickets[0]["currency"] == "GBP"
+    assert tickets[1]["member_only"] is True
