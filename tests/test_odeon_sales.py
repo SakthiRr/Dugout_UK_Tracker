@@ -9,6 +9,7 @@ class OdeonSalesCaptureTests(unittest.TestCase):
     def make_collector(self, payloads):
         collector = OdeonSalesCollector.__new__(OdeonSalesCollector)
         collector._layout_by_showtime = {"show-1": "layout-1"}
+        collector.api_base = "https://odeon.test/ocapi/v1/"
 
         def fake_get(self, path, params=None):
             if path not in payloads:
