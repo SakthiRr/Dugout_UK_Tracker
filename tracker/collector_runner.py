@@ -431,51 +431,140 @@ class CollectorRunner:
 
         return snapshot_id, len(records)
 
+    @staticmethod
+    def _calculate_equal_weight_atp(price_result):
+        """
+        Calculate an indicative ATP from the current screening price capture.
+
+        Each distinct standard ticket type/face-price combination has equal
+        weight. Duplicate copies of the same ticket type at the same price
+        across seating areas are counted once. Different prices for the same
+        ticket type remain separate price options.
+
+        Booking fees are excluded. Face prices include applicable tax.
+        """
+        if not price_result or not price_result.get("success"):
+            return None
+
+        import json
+        from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+        excluded_name_terms = (
+            "member", "voucher", "discount", "offer", "bundle",
+            "family", "group", "complimentary", "comp ticket",
+            "free ticket", "employee", "staff",
+        )
+
+        eligible = {}
+        for item in price_result.get("ticket_prices", []):
+            if not isinstance(item, dict):
+                continue
+
+            if item.get("restricted_to_members") is True:
+                continue
+            if item.get("third_party_member_scheme_id"):
+                continue
+            if item.get("voucher_type_codes"):
+                continue
+            if item.get("restrictions"):
+                continue
+            if item.get("discount_id") is not None:
+                continue
+            if item.get("discount"):
+                continue
+
+            raw_name = item.get("name") or item.get("long_description")
+            if isinstance(raw_name, dict):
+                raw_name = (
+                    raw_name.get("text")
+                    or raw_name.get("name")
+                    or raw_name.get("label")
+                    or ""
+                )
+            name = " ".join(str(raw_name or "").casefold().split())
+            if not name:
+                name = str(item.get("ticket_type_id") or "").strip().casefold()
+            if not name:
+                continue
+            if any(term in name for term in excluded_name_terms):
+                continue
+
+            try:
+                price = Decimal(str(item.get("price_including_tax")))
+                if not price.is_finite() or price <= 0:
+                    continue
+                price_pence = int(
+                    (price * 100).quantize(
+                        Decimal("1"), rounding=ROUND_HALF_UP
+                    )
+                )
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+
+            if price_pence <= 0:
+                continue
+
+            ticket_id = str(item.get("ticket_type_id") or name).strip()
+            # Deduplicate repeated area rows for the same ticket type and
+            # face price, while retaining genuinely different area prices.
+            key = (ticket_id.casefold(), price_pence)
+            eligible.setdefault(key, {
+                "ticket_type_id": item.get("ticket_type_id"),
+                "ticket_type": str(raw_name or ticket_id),
+                "price_pence": price_pence,
+            })
+
+        categories = list(eligible.values())
+        if not categories:
+            return None
+
+        total_pence = sum(row["price_pence"] for row in categories)
+        atp_pence = int(
+            (Decimal(total_pence) / Decimal(len(categories))).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
+            )
+        )
+
+        return {
+            "atp_pence": atp_pence,
+            "category_count": len(categories),
+            "categories": categories,
+        }
+
     def _save_gross_estimate(
         self,
         screening_id,
         run_id,
         sold_seats,
-        adult_price,
+        atp_result,
     ):
-        """
-        Save an indicative gross estimate.
+        """Save sold seats multiplied by the current capture's equal-weight ATP."""
 
-        Calculation:
-        sold-status seats x qualifying Adult face price.
-
-        This is not confirmed ticket revenue.
-        """
-
-        if adult_price is None:
+        if not atp_result:
             return False
 
         try:
-            adult_price_pence = round(
-                float(adult_price) * 100
-            )
-        except (TypeError, ValueError):
-            return False
-
-        if adult_price_pence <= 0:
-            return False
-
-        try:
+            atp_pence = int(atp_result["atp_pence"])
+            category_count = int(atp_result["category_count"])
             sold_seats = int(sold_seats or 0)
-        except (TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             return False
 
-        if sold_seats < 0:
+        if atp_pence <= 0 or category_count <= 0 or sold_seats < 0:
             return False
 
-        estimated_gross_pence = (
-            sold_seats * adult_price_pence
+        estimated_gross_pence = sold_seats * atp_pence
+        categories_json = json.dumps(
+            atp_result.get("categories", []),
+            ensure_ascii=False,
+            default=str,
         )
-
         calculation_basis = (
-            "Indicative proxy: sold-status seats multiplied by "
-            "the unrestricted default Adult or Adult Superscreen "
-            "ticket face price. Not confirmed ticket revenue."
+            "Indicative proxy: sold-status seats multiplied by the "
+            "equal-weight mean of eligible standard ticket face prices "
+            "from this screening's current price capture. Booking fees "
+            "excluded; face prices include tax. Duplicate ticket-type/"
+            "price rows across areas counted once. Not confirmed revenue."
         )
 
         with self.database.session() as connection:
@@ -486,16 +575,20 @@ class CollectorRunner:
                     run_id,
                     estimated_sold,
                     estimated_gross_pence,
-                    calculation_basis
+                    calculation_basis,
+                    atp_pence,
+                    atp_category_count,
+                    atp_categories_json
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(screening_id, run_id)
                 DO UPDATE SET
                     estimated_sold = excluded.estimated_sold,
-                    estimated_gross_pence =
-                        excluded.estimated_gross_pence,
-                    calculation_basis =
-                        excluded.calculation_basis,
+                    estimated_gross_pence = excluded.estimated_gross_pence,
+                    calculation_basis = excluded.calculation_basis,
+                    atp_pence = excluded.atp_pence,
+                    atp_category_count = excluded.atp_category_count,
+                    atp_categories_json = excluded.atp_categories_json,
                     calculated_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -504,6 +597,9 @@ class CollectorRunner:
                     sold_seats,
                     estimated_gross_pence,
                     calculation_basis,
+                    atp_pence,
+                    category_count,
+                    categories_json,
                 ),
             )
 
@@ -580,12 +676,6 @@ class CollectorRunner:
         capture_prices = getattr(
             collector,
             "capture_ticket_prices",
-            None,
-        )
-
-        get_adult_price = getattr(
-            collector,
-            "get_standard_adult_price",
             None,
         )
 
@@ -675,145 +765,37 @@ class CollectorRunner:
                     and seat_result.get("success")
                     and price_result
                     and price_result.get("success")
-                    and callable(get_adult_price)
                 ):
-                    # The show format is passed when available.
-                    # If unavailable, the selector uses Adult first
-                    # and Adult Superscreen as its fallback.
-                    adult_price = get_adult_price(
-                        price_result,
-                        screening_format=getattr(
-                            show,
-                            "format",
-                            None,
-                        ),
+                    atp_result = self._calculate_equal_weight_atp(
+                        price_result
                     )
 
-                    if adult_price is None:
-                        diagnostic_rows = []
-
-                        for ticket in price_result.get(
-                            "ticket_prices",
-                            [],
-                        ):
-                            if not isinstance(ticket, dict):
-                                continue
-
-                            ticket_name = str(
-                                ticket.get("name") or ""
-                            ).strip()
-
-                            ticket_price = ticket.get(
-                                "price_including_tax"
-                            )
-
-                            rejected_by = []
-
-                            normalized_name = (
-                                ticket_name.casefold()
-                            )
-
-                            if normalized_name not in (
-                                "adult",
-                                "adult superscreen",
-                            ):
-                                rejected_by.append(
-                                    "not an Adult or Adult Superscreen "
-                                    "category"
-                                )
-
-                            if ticket.get("is_default") is not True:
-                                rejected_by.append(
-                                    "is_default is not True"
-                                )
-
-                            if ticket.get("restricted_to_members") is True:
-                                rejected_by.append(
-                                    "restricted to members"
-                                )
-
-                            if ticket.get(
-                                "third_party_member_scheme_id"
-                            ):
-                                rejected_by.append(
-                                    "third-party member scheme present"
-                                )
-
-                            if ticket.get("voucher_type_codes"):
-                                rejected_by.append(
-                                    "voucher codes present"
-                                )
-
-                            if ticket.get("restrictions"):
-                                rejected_by.append(
-                                    "restrictions present"
-                                )
-
-                            if not isinstance(
-                                ticket_price,
-                                (int, float),
-                            ):
-                                rejected_by.append(
-                                    "price is not numeric"
-                                )
-                            elif ticket_price <= 0:
-                                rejected_by.append(
-                                    "price is not positive"
-                                )
-
-                            diagnostic_rows.append({
-                                "ticket_type_id": ticket.get(
-                                    "ticket_type_id"
-                                ),
-                                "name": ticket_name,
-                                "long_description": ticket.get(
-                                    "long_description"
-                                ),
-                                "price_including_tax": ticket_price,
-                                "is_default": ticket.get("is_default"),
-                                "restricted_to_members": ticket.get(
-                                    "restricted_to_members"
-                                ),
-                                "third_party_member_scheme_id": ticket.get(
-                                    "third_party_member_scheme_id"
-                                ),
-                                "voucher_type_codes": ticket.get(
-                                    "voucher_type_codes"
-                                ),
-                                "restrictions": ticket.get(
-                                    "restrictions"
-                                ),
-                                "rejected_by": rejected_by,
-                            })
-
-                        print(
-                            "ADULT_PRICE_DIAGNOSTIC:",
-                            source_id,
-                            json.dumps(
-                                diagnostic_rows,
-                                ensure_ascii=False,
-                                default=str,
-                            )[:12000],
-                        )
-
-                    saved = self._save_gross_estimate(
-                        screening_id=screening_id,
-                        run_id=run_id,
-                        sold_seats=seat_result.get(
-                            "sold_seats",
-                            0,
-                        ),
-                        adult_price=adult_price,
-                    )
-
-                    if saved:
-                        summary["gross_estimates_saved"] += 1
-                    else:
+                    if atp_result is None:
                         summary["errors"].append(
-                            f"{source_id}: qualifying Adult or "
-                            "Adult Superscreen price unavailable; "
+                            f"{source_id}: no eligible standard ticket "
+                            "categories in the current price capture; "
                             "gross estimate skipped."
                         )
+                    else:
+                        saved = self._save_gross_estimate(
+                            screening_id=screening_id,
+                            run_id=run_id,
+                            sold_seats=seat_result.get("sold_seats", 0),
+                            atp_result=atp_result,
+                        )
+
+                        if saved:
+                            summary["gross_estimates_saved"] += 1
+                            print(
+                                "ATP_ESTIMATE:",
+                                source_id,
+                                json.dumps(atp_result, ensure_ascii=False),
+                            )
+                        else:
+                            summary["errors"].append(
+                                f"{source_id}: ATP gross estimate could "
+                                "not be saved."
+                            )
 
             except Exception as error:
                 message = (
