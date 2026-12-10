@@ -135,7 +135,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result, 0)
         runner_class.return_value.run_operator.assert_called_once()
 
-    def test_unavailable_collector_is_rejected(self):
+    def test_unimplemented_operator_is_rejected_without_network_access(self):
         self.run_cli(
             "add-movie",
             "--title", "King",
@@ -143,7 +143,7 @@ class CLITests(unittest.TestCase):
 
         result = self.run_cli(
             "run",
-            "--operator", "odeon",
+            "--operator", "vue",
             "--movie", "King",
             "--start-date", "2026-12-20",
             "--end-date", "2026-12-24",
