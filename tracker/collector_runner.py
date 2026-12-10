@@ -241,6 +241,75 @@ class CollectorRunner:
 
         return snapshot_id
 
+    def _save_availability_summary(
+        self,
+        screening_id,
+        run_id,
+        availability_result,
+        operator_code,
+    ):
+        """Persist an availability-derived estimate separately from sales."""
+        if not availability_result or not availability_result.get("success"):
+            return False
+
+        payload = availability_result.get("raw_payload")
+        raw_json = (
+            json.dumps(payload, ensure_ascii=False, default=str)
+            if payload is not None else None
+        )
+
+        with self.database.session() as connection:
+            operator = connection.execute(
+                "SELECT id FROM operators WHERE code = ?",
+                (operator_code,),
+            ).fetchone()
+
+            connection.execute(
+                """
+                INSERT INTO availability_summary_snapshots (
+                    screening_id,
+                    run_id,
+                    operator_id,
+                    captured_at,
+                    total_seats,
+                    available_seats,
+                    unavailable_seats,
+                    occupancy_estimate,
+                    is_sold_out,
+                    calculation_basis,
+                    sales_status,
+                    source_url,
+                    raw_payload_json
+                )
+                VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP),
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    screening_id,
+                    run_id,
+                    operator["id"] if operator else None,
+                    availability_result.get("captured_at"),
+                    availability_result.get("total_seats"),
+                    availability_result.get("available_seats"),
+                    availability_result.get("unavailable_seats"),
+                    availability_result.get("occupancy_estimate"),
+                    (
+                        int(bool(availability_result["is_sold_out"]))
+                        if availability_result.get("is_sold_out") is not None
+                        else None
+                    ),
+                    availability_result.get("calculation_basis"),
+                    availability_result.get(
+                        "sales_status",
+                        "AVAILABILITY_DERIVED_ESTIMATE_NOT_CONFIRMED_SALES",
+                    ),
+                    availability_result.get("source_url"),
+                    raw_json,
+                ),
+            )
+
+        return True
+
     def _save_price_capture(
         self,
         screening_id,
@@ -670,6 +739,7 @@ class CollectorRunner:
             "price_snapshots_saved": 0,
             "price_entries_saved": 0,
             "gross_estimates_saved": 0,
+            "availability_summaries_saved": 0,
             "errors": [],
         }
 
@@ -682,6 +752,11 @@ class CollectorRunner:
         capture_prices = getattr(
             collector,
             "capture_ticket_prices",
+            None,
+        )
+        capture_availability = getattr(
+            collector,
+            "capture_availability_summary",
             None,
         )
 
@@ -709,6 +784,28 @@ class CollectorRunner:
 
             try:
                 seat_result = capture_seats(source_id)
+
+                # ODEON's showtime-level availability is a fallback only.
+                # It is stored separately and never converted into sold seats.
+                if (
+                    not seat_result.get("success")
+                    and callable(capture_availability)
+                ):
+                    availability_result = capture_availability(source_id)
+                    if availability_result.get("success"):
+                        saved = self._save_availability_summary(
+                            screening_id,
+                            run_id,
+                            availability_result,
+                            operator_code=collector.operator_code,
+                        )
+                        if saved:
+                            summary["availability_summaries_saved"] += 1
+                    else:
+                        summary["errors"].append(
+                            f"{source_id} availability summary: "
+                            f"{availability_result.get('reason', 'Unknown failure')}"
+                        )
 
                 if seat_result.get("success"):
                     self._save_seat_capture(
@@ -1057,6 +1154,9 @@ class CollectorRunner:
             ),
             "gross_estimates_saved": (
                 sales_summary["gross_estimates_saved"]
+            ),
+            "availability_summaries_saved": (
+                sales_summary["availability_summaries_saved"]
             ),
             "errors": combined_errors,
         }
