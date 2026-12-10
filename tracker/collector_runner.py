@@ -246,6 +246,7 @@ class CollectorRunner:
         screening_id,
         run_id,
         price_result,
+        operator_code,
     ):
         """
         Save every ticket category, price, booking fee
@@ -405,8 +406,9 @@ class CollectorRunner:
                     """
                     SELECT id
                     FROM operators
-                    WHERE code = 'cineworld'
-                    """
+                    WHERE code = ?
+                    """,
+                    (operator_code,),
                 ).fetchone()
 
                 connection.execute(
@@ -746,6 +748,7 @@ class CollectorRunner:
                         screening_id,
                         run_id,
                         price_result,
+                        operator_code=collector.operator_code,
                     )
 
                     summary["price_snapshots_saved"] += 1
