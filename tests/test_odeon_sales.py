@@ -19,6 +19,49 @@ class OdeonSalesCaptureTests(unittest.TestCase):
         collector._get = MethodType(fake_get, collector)
         return collector
 
+    def test_availability_summary_calculates_estimate_and_labels_it(self):
+        collector = self.make_collector({
+            "showtimes/show-1/availability": {
+                "showtimeId": "show-1",
+                "isSoldOut": False,
+                "seatSummary": {"totalCount": 100, "availableCount": 60},
+                "areaCategorySeatSummaries": [
+                    {"areaCategoryId": "standard", "totalCount": 80, "availableCount": 50},
+                    {"areaCategoryId": "premium", "totalCount": 20, "availableCount": 10},
+                ],
+            },
+        })
+        result = collector.capture_availability_summary("show-1")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["total_seats"], 100)
+        self.assertEqual(result["available_seats"], 60)
+        self.assertEqual(result["unavailable_seats"], 40)
+        self.assertEqual(result["occupancy_estimate"], 40.0)
+        self.assertEqual(result["calculation_basis"], "area_category_summaries")
+        self.assertEqual(result["sales_status"], "AVAILABILITY_DERIVED_ESTIMATE_NOT_CONFIRMED_SALES")
+
+    def test_availability_summary_falls_back_to_overall_counts(self):
+        collector = self.make_collector({
+            "showtimes/show-1/availability": {
+                "isSoldOut": False,
+                "seatSummary": {"totalCount": 50, "availableCount": 25},
+            },
+        })
+        result = collector.capture_availability_summary("show-1")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["occupancy_estimate"], 50.0)
+        self.assertEqual(result["calculation_basis"], "overall_seat_summary")
+
+    def test_invalid_availability_counts_fail_closed(self):
+        collector = self.make_collector({
+            "showtimes/show-1/availability": {
+                "seatSummary": {"totalCount": 10, "availableCount": 11},
+            },
+        })
+        result = collector.capture_availability_summary("show-1")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["reason"], "AVAILABILITY_COUNTS_MISSING_OR_INVALID")
+
     def test_seat_capture_joins_layout_and_preserves_unknown(self):
         collector = self.make_collector({
             "seat-layouts/layout-1": {
