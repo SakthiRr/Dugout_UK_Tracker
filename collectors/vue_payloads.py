@@ -93,6 +93,22 @@ def _title_matches(source_title, requested_title, aliases=None):
     return bool(match and normalize_title(match.group(1)) in targets)
 
 
+
+def parse_vue_dates(payload):
+    """Extract advertised dates while retaining only valid ISO date strings."""
+    import re
+    values = payload.get("result") or payload.get("dates") or []
+    if not isinstance(values, list):
+        return []
+    dates = []
+    for value in values:
+        raw = (value.get("date") or value.get("showingDate") if isinstance(value, dict) else value)
+        if isinstance(raw, str):
+            match = re.match(r"^(\\d{4}-\\d{2}-\\d{2})", raw.strip())
+            if match and match.group(1) not in dates:
+                dates.append(match.group(1))
+    return dates
+
 def parse_vue_films(payload, movie_title, aliases=None):
     """Return matching source film objects without changing their raw fields."""
     result = payload.get("result", []) if isinstance(payload, dict) else []
@@ -163,7 +179,7 @@ def parse_vue_showing_groups(
                 movie_title=requested_title,
                 screening_date=parsed.date().isoformat(),
                 start_time=parsed.strftime("%H:%M:%S"),
-                screen_name=str(session.get("screenName") or "") or None,
+                screen_name=str(session.get("screenName") or session.get("screen") or "") or None,
                 format=", ".join(labels) or None,
                 language=None,
                 booking_url=booking_url,
@@ -172,3 +188,69 @@ def parse_vue_showing_groups(
             ))
 
     return shows
+
+def parse_vue_seat_map(payload):
+    """Preserve raw Vue seat status; non-zero values are NOT assumed sold."""
+    result = payload.get("result", {}) if isinstance(payload, dict) else {}
+    rows = result.get("seatRows", []) if isinstance(result, dict) else []
+    seats = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        columns = row.get("columns", [])
+        for seat in columns if isinstance(columns, list) else []:
+            if not isinstance(seat, dict) or not seat.get("name"):
+                continue
+            raw_status = seat.get("seatStatus")
+            try:
+                available = int(raw_status or 0) == 0
+            except (TypeError, ValueError):
+                available = False
+            seats.append({
+                "seat_id": str(seat["name"]),
+                "raw_status": raw_status,
+                "available": available,
+                "sales_status": "AVAILABLE" if available else "UNKNOWN_NOT_CONFIRMED_SOLD",
+                "raw_payload": seat,
+            })
+    return seats
+
+
+def parse_vue_ticket_prices(payload):
+    """Extract ticket face prices in GBP pence; preserve ticket metadata."""
+    result = payload.get("result", {}) if isinstance(payload, dict) else {}
+    tickets = result if isinstance(result, list) else []
+    if isinstance(result, dict):
+        for key in ("tickets", "items", "ticketTiers"):
+            if isinstance(result.get(key), list):
+                tickets = result[key]
+                break
+    if not tickets and isinstance(payload, dict):
+        for key in ("tickets", "items", "ticketTiers"):
+            if isinstance(payload.get(key), list):
+                tickets = payload[key]
+                break
+    parsed = []
+    for item in tickets:
+        if not isinstance(item, dict):
+            continue
+        cents = item.get("priceInCents")
+        if cents is None:
+            cents = item.get("price")
+        try:
+            pence = int(cents)
+        except (TypeError, ValueError):
+            continue
+        if pence < 0:
+            continue
+        parsed.append({
+            "ticket_type_id": str(item.get("code") or item.get("ticketTypeId") or item.get("id") or "") or None,
+            "name": str(item.get("name") or item.get("description") or "Unknown"),
+            "price_pence": pence,
+            "currency": "GBP",
+            "member_only": item.get("memberOnly"),
+            "restrictions": item.get("restrictions"),
+            "area_category_id": item.get("areaCategoryCode"),
+            "raw_metadata": item,
+        })
+    return parsed
