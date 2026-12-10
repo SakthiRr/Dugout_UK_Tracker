@@ -519,10 +519,8 @@ class CollectorRunner:
             return None
 
         total_pence = sum(row["price_pence"] for row in categories)
-        atp_pence = int(
-            (Decimal(total_pence) / Decimal(len(categories))).quantize(
-                Decimal("1"), rounding=ROUND_HALF_UP
-            )
+        atp_pence = (
+            Decimal(total_pence) / Decimal(len(categories))
         )
 
         return {
@@ -544,7 +542,7 @@ class CollectorRunner:
             return False
 
         try:
-            atp_pence = int(atp_result["atp_pence"])
+            atp_pence = float(atp_result["atp_pence"])
             category_count = int(atp_result["category_count"])
             sold_seats = int(sold_seats or 0)
         except (KeyError, TypeError, ValueError):
@@ -553,7 +551,13 @@ class CollectorRunner:
         if atp_pence <= 0 or category_count <= 0 or sold_seats < 0:
             return False
 
-        estimated_gross_pence = sold_seats * atp_pence
+        from decimal import Decimal, ROUND_HALF_UP
+
+        estimated_gross_pence = int(
+            (Decimal(sold_seats) * Decimal(str(atp_pence))).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
+            )
+        )
         categories_json = json.dumps(
             atp_result.get("categories", []),
             ensure_ascii=False,
