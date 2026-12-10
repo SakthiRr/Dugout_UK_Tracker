@@ -71,10 +71,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Restore latest available tracking database
+      # Validate each downloaded database before restoring it.
+      - name: Restore latest valid tracking database
         id: restore
         shell: bash
         run: |
+          set -euo pipefail
+
           mkdir -p data
 
           RUN_IDS=$(gh api \
@@ -82,6 +85,7 @@ jobs:
             --jq '.workflow_runs[].id')
 
           RESTORED=false
+          ARTIFACTS_FOUND=false
 
           for RUN_ID in $RUN_IDS; do
             if [ "$RUN_ID" = "$GITHUB_RUN_ID" ]; then
@@ -98,12 +102,79 @@ jobs:
               --dir "$RESTORE_DIR" \
               --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
 
-              if [ -f "$RESTORE_DIR/tracker.db" ]; then
-                cp "$RESTORE_DIR/tracker.db" data/tracker.db
-                echo "Database restored from run: $RUN_ID"
+              ARTIFACTS_FOUND=true
+
+              CANDIDATE="$RESTORE_DIR/tracker.db"
+
+              if [ ! -f "$CANDIDATE" ]; then
+                echo "Database file missing in run $RUN_ID."
+                rm -rf "$RESTORE_DIR"
+                continue
+              fi
+
+              echo "Checking SQLite integrity for run $RUN_ID..."
+
+              if python - "$CANDIDATE" <<'PY'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+
+          try:
+              con = sqlite3.connect(
+                  f"file:{path.resolve()}?mode=ro",
+                  uri=True
+              )
+
+              result = [
+                  row[0]
+                  for row in con.execute("PRAGMA integrity_check")
+              ]
+
+              tables = {
+                  row[0]
+                  for row in con.execute(
+                      "SELECT name FROM sqlite_master WHERE type='table'"
+                  )
+              }
+
+              required = {
+                  "operators",
+                  "tracking_runs",
+                  "screenings"
+              }
+
+              if result != ["ok"]:
+                  print("INTEGRITY FAILURE:", result)
+                  sys.exit(1)
+
+              missing = required - tables
+
+              if missing:
+                  print("Missing database tables:", sorted(missing))
+                  sys.exit(1)
+
+              print("Database integrity: OK")
+              print("Required tables: OK")
+
+          except Exception as exc:
+              print("DATABASE VALIDATION FAILED:", repr(exc))
+              sys.exit(1)
+
+          finally:
+              if "con" in locals():
+                  con.close()
+          PY
+              then
+                cp "$CANDIDATE" data/tracker.db
+                echo "Valid database restored from run: $RUN_ID"
                 RESTORED=true
                 rm -rf "$RESTORE_DIR"
                 break
+              else
+                echo "Corrupt or invalid database in run $RUN_ID."
+                echo "Trying an older backup..."
               fi
             fi
 
@@ -111,15 +182,58 @@ jobs:
           done
 
           if [ "$RESTORED" = true ]; then
-            echo "Previous tracking history restored."
+            echo "Previous valid tracking history restored."
+          elif [ "$ARTIFACTS_FOUND" = true ]; then
+            echo "::error::Previous database artifacts were found, but none passed integrity checks."
+            echo "::error::Stopping to protect existing tracking history."
+            exit 1
           else
-            echo "No previous database artifact found."
+            echo "No previous database artifacts found."
             echo "A new database will be created."
           fi
 
       - name: Initialise database
         run: |
-          python -m tracker.cli --database data/tracker.db init
+          python -m tracker.cli \
+            --database data/tracker.db init
+
+      # Stop before collection if the restored/initialised DB is damaged.
+      - name: Verify database before collection
+        run: |
+          python - <<'PY'
+          import sqlite3
+
+          path = "data/tracker.db"
+          con = sqlite3.connect(path)
+
+          try:
+              result = con.execute(
+                  "PRAGMA integrity_check"
+              ).fetchall()
+
+              for row in result:
+                  print("DATABASE INTEGRITY:", row[0])
+
+              if result != [("ok",)]:
+                  raise SystemExit(
+                      "Database integrity check failed. Collection stopped."
+                  )
+
+              foreign_keys = con.execute(
+                  "PRAGMA foreign_key_check"
+              ).fetchall()
+
+              if foreign_keys:
+                  print("FOREIGN KEY ERRORS:", foreign_keys)
+                  raise SystemExit(
+                      "Foreign key check failed. Collection stopped."
+                  )
+
+              print("Database is safe to use.")
+
+          finally:
+              con.close()
+          PY
 
       - name: Register movie if not already registered
         shell: bash
@@ -135,6 +249,28 @@ jobs:
               --release-date "$RELEASE_DATE"
           fi
 
+      - name: Verify database before sales collection
+        run: |
+          python - <<'PY'
+          import sqlite3
+
+          con = sqlite3.connect("data/tracker.db")
+
+          try:
+              result = con.execute(
+                  "PRAGMA integrity_check"
+              ).fetchone()[0]
+
+              print("PRE-COLLECTION DATABASE CHECK:", result)
+
+              if result != "ok":
+                  raise SystemExit(
+                      "Database is damaged before collection."
+                  )
+          finally:
+              con.close()
+          PY
+
       - name: Run cinema tracking
         id: tracking
         run: |
@@ -144,28 +280,80 @@ jobs:
             --start-date "$START_DATE" \
             --end-date "$END_DATE"
 
+      # Check integrity and checkpoint WAL before saving an artifact.
+      - name: Verify and checkpoint SQLite database
+        id: database_checkpoint
+        if: always() && hashFiles('data/tracker.db') != ''
+        run: |
+          python - <<'PY'
+          import sqlite3
+          import sys
+
+          path = "data/tracker.db"
+          con = sqlite3.connect(path)
+
+          try:
+              result = con.execute(
+                  "PRAGMA integrity_check"
+              ).fetchall()
+
+              for row in result:
+                  print("POST-COLLECTION INTEGRITY:", row[0])
+
+              if result != [("ok",)]:
+                  raise SystemExit(
+                      "Database corruption detected. Artifact will not be uploaded."
+                  )
+
+              foreign_keys = con.execute(
+                  "PRAGMA foreign_key_check"
+              ).fetchall()
+
+              if foreign_keys:
+                  print("FOREIGN KEY ERRORS:", foreign_keys)
+                  raise SystemExit(
+                      "Foreign key errors detected. Artifact will not be uploaded."
+                  )
+
+              checkpoint = con.execute(
+                  "PRAGMA wal_checkpoint(TRUNCATE)"
+              ).fetchone()
+
+              print("WAL CHECKPOINT:", checkpoint)
+
+              if checkpoint[0] != 0:
+                  raise SystemExit(
+                      "WAL checkpoint was blocked. Database artifact not uploaded."
+                  )
+
+              result = con.execute(
+                  "PRAGMA integrity_check"
+              ).fetchall()
+
+              for row in result:
+                  print("FINAL DATABASE INTEGRITY:", row[0])
+
+              if result != [("ok",)]:
+                  raise SystemExit(
+                      "Final database integrity check failed."
+                  )
+
+              print("Database verified and checkpointed successfully.")
+
+          finally:
+              con.close()
+          PY
+
       - name: Generate HTML and CSV reports
         id: reports
-        if: always() && steps.restore.outcome == 'success'
+        if: always() && steps.database_checkpoint.outcome == 'success'
         run: |
-          if [ -f data/tracker.db ]; then
-            python -m tracker.report_generator \
-              --database data/tracker.db \
-              --output-dir data/reports
-          else
-            echo "Database not found. Reports skipped."
-            exit 1
-          fi
-
-      - name: Checkpoint SQLite database
-        if: always() && steps.restore.outcome == 'success'
-        run: |
-          if [ -f data/tracker.db ]; then
-            python -c "import sqlite3; c=sqlite3.connect('data/tracker.db'); print(c.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()); c.close()"
-          fi
+          python -m tracker.report_generator \
+            --database data/tracker.db \
+            --output-dir data/reports
 
       - name: Upload tracking database
-        if: always() && steps.restore.outcome == 'success'
+        if: always() && steps.database_checkpoint.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: universal-uk-tracker-database
