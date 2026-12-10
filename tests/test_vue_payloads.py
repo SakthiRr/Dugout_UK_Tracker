@@ -1,0 +1,55 @@
+from collectors.vue_payloads import (
+    parse_uk_cinemas,
+    parse_vue_films,
+    parse_vue_showing_groups,
+)
+
+
+def test_parse_uk_cinemas_filters_non_gbp_and_deduplicates():
+    payload = {"result": [
+        {"cinemas": [
+            {"cinemaId": "10051", "cinemaName": "Accrington", "venueCurrency": "GBP"},
+            {"cinemaId": "20001", "cinemaName": "Dublin", "venueCurrency": "EUR"},
+            {"cinemaId": "10051", "cinemaName": "Accrington duplicate", "venueCurrency": "GBP"},
+            {"cinemaId": "10052", "cinemaName": "Missing currency"},
+        ]}
+    ]}
+    venues = parse_uk_cinemas(payload)
+    assert len(venues) == 1
+    assert venues[0].source_venue_id == "10051"
+    assert venues[0].name == "Accrington"
+
+
+def test_parse_vue_films_matches_requested_title_and_alias():
+    payload = {"result": [
+        {"filmId": "F1", "filmTitle": "Example Movie", "hasSessions": True},
+        {"filmId": "F2", "filmTitle": "Example Movie (Hindi)", "hasSessions": True},
+        {"filmId": "F3", "filmTitle": "Other Movie", "hasSessions": True},
+        {"filmId": "F4", "filmTitle": "Example Movie", "hasSessions": False},
+    ]}
+    matches = parse_vue_films(payload, "Example Movie", aliases=["Example"])
+    assert [x["filmId"] for x in matches] == ["F1", "F2"]
+
+
+def test_parse_showing_groups_maps_screening_and_booking_url():
+    film = {"filmId": "F1", "filmTitle": "Example Movie"}
+    payload = {"result": [{
+        "date": "2026-12-20T00:00:00",
+        "sessions": [{
+            "sessionId": "S123",
+            "startTime": "2026-12-20T19:30:00",
+            "screenName": "EPIC",
+            "bookingUrl": "/book-tickets/summary/10051/F1/S123",
+            "attributes": [{"name": "Dolby Atmos", "shortName": "Atmos"}],
+        }]
+    }]}
+    shows = parse_vue_showing_groups(
+        payload, "10051", "Accrington", film, "Example Movie"
+    )
+    assert len(shows) == 1
+    assert shows[0].source_screening_id == "S123"
+    assert shows[0].screening_date == "2026-12-20"
+    assert shows[0].start_time == "19:30:00"
+    assert shows[0].format == "Atmos"
+    assert shows[0].booking_url.endswith("/book-tickets/summary/10051/F1/S123")
+    assert shows[0].source_film_id == "F1"
