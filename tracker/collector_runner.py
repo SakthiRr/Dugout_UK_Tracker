@@ -935,6 +935,7 @@ class CollectorRunner:
         records_found = (
             summary["seat_snapshots_saved"]
             + summary["price_snapshots_saved"]
+            + summary["availability_summaries_saved"]
         )
 
         self._record_sales_log(
