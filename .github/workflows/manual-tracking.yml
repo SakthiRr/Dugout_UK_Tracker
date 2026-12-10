@@ -238,9 +238,17 @@ jobs:
       - name: Register movie if not already registered
         shell: bash
         run: |
-          if python -m tracker.cli \
-            --database data/tracker.db movies \
-            | grep -Fq "| $MOVIE_TITLE |"; then
+          set -euo pipefail
+
+          # GitHub workflow inputs can contain accidental leading/trailing spaces.
+          MOVIE_TITLE="$(printf '%s' "$MOVIE_TITLE" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          echo "MOVIE_TITLE=$MOVIE_TITLE" >> "$GITHUB_ENV"
+
+          # Capture the successful movie-list output before searching it.
+          MOVIES_OUTPUT="$(python -m tracker.cli \
+            --database data/tracker.db movies)"
+
+          if printf '%s\n' "$MOVIES_OUTPUT" | grep -Fq "| $MOVIE_TITLE |"; then
             echo "Movie already registered: $MOVIE_TITLE"
           else
             python -m tracker.cli \
