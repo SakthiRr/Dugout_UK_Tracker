@@ -27,7 +27,7 @@ def test_parse_vue_films_matches_requested_title_and_alias():
         {"filmId": "F3", "filmTitle": "Other Movie", "hasSessions": True},
         {"filmId": "F4", "filmTitle": "Example Movie", "hasSessions": False},
     ]}
-    matches = parse_vue_films(payload, "Example Movie", aliases=["Example"])
+    matches = parse_vue_films(payload, "Example Movie", aliases=["Example Movie (Hindi)"])
     assert [x["filmId"] for x in matches] == ["F1", "F2"]
 
 
