@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 import time
@@ -175,6 +176,8 @@ class OdeonCollector(CinemaCollector):
 
         self.headers = None
         self.api_base = None
+        self._guest_token = None
+        self._guest_token_expires_at = None
         self._venues = None
 
         self.diagnostics = {
@@ -190,8 +193,28 @@ class OdeonCollector(CinemaCollector):
             "matched_languages": set(),
         }
 
-    def _connect(self):
-        if self.headers:
+    @staticmethod
+    def _jwt_expiry(token):
+        """Read the exp claim without treating the JWT as trusted data."""
+        try:
+            payload = token.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            claims = json.loads(
+                base64.urlsafe_b64decode(payload.encode("ascii"))
+            )
+            expiry = claims.get("exp")
+            return float(expiry) if expiry is not None else None
+        except (IndexError, ValueError, TypeError, json.JSONDecodeError):
+            return None
+
+    def _connect(self, force_refresh=False):
+        now = time.time()
+        token_is_fresh = (
+            self._guest_token
+            and self._guest_token_expires_at is not None
+            and self._guest_token_expires_at - now > 3600
+        )
+        if not force_refresh and token_is_fresh and self.headers:
             return
 
         response = self.session.get(
@@ -208,47 +231,45 @@ class OdeonCollector(CinemaCollector):
             },
         )
 
-        self.diagnostics["bootstrap_status"] = (
-            response.status_code
-        )
+        self.diagnostics["bootstrap_status"] = response.status_code
 
         if response.status_code != 200:
             preview = (
                 response.text or ""
-            ).replace("\n", " ")[:250]
-
+            ).replace("\\n", " ")[:250]
             raise RuntimeError(
                 "ODEON bootstrap request failed: "
                 f"HTTP {response.status_code}; "
-                f"URL: {HOME_URL}; "
-                f"response: {preview}"
+                f"URL: {HOME_URL}; response: {preview}"
             )
 
         data = extract_initial_data(response.text)
         api = data.get("api") or {}
-
         token = api.get("authToken")
         region = api.get("regionCode") or "UK"
 
         if not isinstance(token, str) or not token:
             raise RuntimeError(
-                "ODEON guest token was not found "
-                "in the bootstrap data."
+                "ODEON guest token was not found in the bootstrap data."
+            )
+
+        expires_at = self._jwt_expiry(token)
+        if expires_at is None or expires_at <= now:
+            raise RuntimeError(
+                "ODEON guest token has no readable future expiry."
             )
 
         api_url = api.get("apiUrl")
-
         if isinstance(api_url, str) and api_url.strip():
             base = api_url.strip().rstrip("/")
-
             if not base.endswith("/ocapi/v1"):
                 base += "/ocapi/v1"
-
             self.api_base = base + "/"
-
         else:
             self.api_base = FALLBACK_API_BASE
 
+        self._guest_token = token
+        self._guest_token_expires_at = expires_at
         self.headers = {
             "Authorization": f"Bearer {token}",
             "connect-region-code": region,
@@ -257,20 +278,22 @@ class OdeonCollector(CinemaCollector):
             "Referer": HOME_URL,
             "Accept-Language": "en-GB,en;q=0.9",
         }
-
         self.diagnostics["api_base"] = self.api_base
 
         print("ODEON_BOOTSTRAP_SUCCESS")
+        print(
+            "ODEON_TOKEN_EXPIRES_AT:",
+            datetime.fromtimestamp(expires_at, UK_TZ).isoformat(),
+        )
         print("ODEON_API_BASE:", self.api_base)
 
     def _get(self, path, params=None):
         self._connect()
-
         url = self.api_base + path.lstrip("/")
+        token_refresh_attempted = False
 
         for attempt in range(MAX_ATTEMPTS):
             self.diagnostics["requests_attempted"] += 1
-
             response = self.session.get(
                 url,
                 params=params,
@@ -278,40 +301,38 @@ class OdeonCollector(CinemaCollector):
                 timeout=REQUEST_TIMEOUT,
             )
 
+            if response.status_code == 401 and not token_refresh_attempted:
+                # A 401 means the API rejected authentication. Refresh once;
+                # a 403 is deliberately not retried or treated as token expiry.
+                token_refresh_attempted = True
+                self._connect(force_refresh=True)
+                self.diagnostics["request_retries"] += 1
+                continue
+
             if (
                 response.status_code in (429, 502, 503, 504)
                 and attempt < MAX_ATTEMPTS - 1
             ):
                 self.diagnostics["request_retries"] += 1
-
                 wait_seconds = 2 * (attempt + 1)
-
                 print(
-                    "ODEON_RETRY:",
-                    path,
-                    response.status_code,
-                    "waiting",
-                    wait_seconds,
-                    "seconds",
+                    "ODEON_RETRY:", path, response.status_code,
+                    "waiting", wait_seconds, "seconds",
                 )
-
                 time.sleep(wait_seconds)
                 continue
 
             if response.status_code != 200:
                 self.diagnostics["requests_failed"] += 1
-
                 preview = (
                     response.text or ""
-                ).replace("\n", " ")[:200]
-
+                ).replace("\\n", " ")[:200]
                 raise RuntimeError(
                     f"ODEON API HTTP {response.status_code}: "
                     f"{path}; response: {preview}"
                 )
 
             self.diagnostics["requests_successful"] += 1
-
             try:
                 return response.json()
             except ValueError as error:
@@ -320,10 +341,7 @@ class OdeonCollector(CinemaCollector):
                 ) from error
 
         self.diagnostics["requests_failed"] += 1
-
-        raise RuntimeError(
-            f"ODEON maximum retries exceeded: {path}"
-        )
+        raise RuntimeError(f"ODEON maximum retries exceeded: {path}")
 
     @staticmethod
     def _items(payload, *keys):
