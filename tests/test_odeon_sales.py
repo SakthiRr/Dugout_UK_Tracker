@@ -91,6 +91,7 @@ class OdeonSalesCaptureTests(unittest.TestCase):
                     {"seatId": "s3", "status": "Held"},
                     {"seatId": "s4", "status": "House"},
                     {"seatId": "s5", "status": "Broken"},
+                    {"seatId": "s6", "status": "Pending"},
                 ],
             },
         })
@@ -184,6 +185,48 @@ class OdeonSalesCaptureTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["reason"], "NO_TICKET_PRICES")
 
+
+
+    def test_malformed_seat_layout_fails_closed(self):
+        collector = self.make_collector({
+            "seat-layouts/layout-1": {
+                "seatLayout": {"areas": "not-a-list"},
+            },
+            "showtimes/show-1/seat-availability": {
+                "seatAvailabilities": [],
+            },
+        })
+
+        result = collector.capture_seat_map("show-1")
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["reason"], "NO_SEAT_LAYOUT_AREAS")
+
+    def test_invalid_ticket_prices_are_not_used(self):
+        collector = self.make_collector({
+            "showtimes/show-1/ticket-prices": {
+                "relatedData": {
+                    "ticketTypes": [
+                        {"id": "adult", "description": "Adult"},
+                    ],
+                },
+                "ticketPrices": [
+                    {
+                        "ticketTypeId": "adult",
+                        "price": {"valueIncludingTax": -1},
+                    },
+                    {
+                        "ticketTypeId": "adult",
+                        "price": {"valueIncludingTax": "not-a-price"},
+                    },
+                ],
+            },
+        })
+
+        result = collector.capture_ticket_prices("show-1")
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["reason"], "NO_TICKET_PRICES")
 
     def test_showtime_response_caches_layout_ids_without_live_requests(self):
         collector = OdeonSalesCollector.__new__(OdeonSalesCollector)
