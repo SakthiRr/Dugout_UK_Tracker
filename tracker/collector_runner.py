@@ -793,7 +793,7 @@ class CollectorRunner:
                             print(
                                 "ATP_ESTIMATE:",
                                 source_id,
-                                json.dumps(atp_result, ensure_ascii=False),
+                                json.dumps(atp_result, ensure_ascii=False, default=str),
                             )
                         else:
                             summary["errors"].append(
