@@ -48,7 +48,7 @@ concurrency:
 jobs:
   manual-tracking:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
 
     env:
       MOVIE_TITLE: ${{ inputs.movie_title }}
