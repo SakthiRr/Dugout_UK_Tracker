@@ -129,7 +129,7 @@ class Database:
             }
 
             gross_migrations = {
-                "atp_pence": "INTEGER",
+                "atp_pence": "REAL",
                 "atp_category_count": "INTEGER NOT NULL DEFAULT 0",
                 "atp_categories_json": "TEXT",
             }
