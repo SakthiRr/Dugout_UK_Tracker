@@ -87,6 +87,13 @@ def build_report(database_path, output_dir, run_id=None):
             WHERE run_id = ?
         """, (run_id,)).fetchone()[0]
 
+        availability = db.execute("""
+            SELECT COUNT(*) AS captures,
+                   AVG(occupancy_estimate) AS average_occupancy
+            FROM availability_summary_snapshots
+            WHERE run_id = ?
+        """, (run_id,)).fetchone()
+
         gross_value = (gross["gross"] or 0) / 100
         occupancy_value = observations["occupancy"]
 
@@ -118,6 +125,15 @@ def build_report(database_path, output_dir, run_id=None):
             ("Screenings captured", observations["screenings"]),
             ("Seat maps captured", seat_maps),
             ("Price captures", prices),
+            ("Availability summary captures (fallback)", availability["captures"]),
+            (
+                "Average availability-derived occupancy (%)",
+                (
+                    f"{availability['average_occupancy']:.2f}"
+                    if availability["average_occupancy"] is not None
+                    else "N/A"
+                ),
+            ),
             ("Gross estimates saved", gross["estimates"]),
             (
                 "Average occupancy (%)",
@@ -139,7 +155,10 @@ def build_report(database_path, output_dir, run_id=None):
                     return value
                 return f"£{float(value):,.2f}"
 
-            if metric == "Average occupancy (%)":
+            if metric in (
+                "Average occupancy (%)",
+                "Average availability-derived occupancy (%)",
+            ):
                 if value == "N/A":
                     return value
                 return f"{float(value):.2f}%"
@@ -148,7 +167,9 @@ def build_report(database_path, output_dir, run_id=None):
                           "Available seats", "Blocked seats",
                           "Held seats", "Unknown seats",
                           "Screenings captured", "Seat maps captured",
-                          "Price captures", "Gross estimates saved",
+                          "Price captures",
+                          "Availability summary captures (fallback)",
+                          "Gross estimates saved",
                           "Eligible category entries used"):
                 return f"{int(value):,}"
 
@@ -281,7 +302,11 @@ face prices include tax. Repeated ticket-type/price rows across
 seating areas are counted once. This is not confirmed ticket revenue.
 Seat totals use the latest captured seat map per screening
 in this run.
-Occupancy is calculated from sold and available seats.
+Seat-map occupancy is calculated from sold and available seats.
+When a seat map fails, the separate availability-summary fallback
+estimates occupancy from unavailable versus total seats. Unavailable
+seats are not confirmed sales and are excluded from sold-ticket and
+gross totals.
 </p>
 </main>
 </body>
