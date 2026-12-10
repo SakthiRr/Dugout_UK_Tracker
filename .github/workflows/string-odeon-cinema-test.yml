@@ -29,7 +29,6 @@ jobs:
 
           url = "https://request.usestring.ai/v1/integrations/odeon/cinemas"
           body = json.dumps({
-              "query": "ODEON Luxe Leicester Square",
               "postcode": "WC2H 7JY",
               "location": "London, United Kingdom",
               "limit": 5,
