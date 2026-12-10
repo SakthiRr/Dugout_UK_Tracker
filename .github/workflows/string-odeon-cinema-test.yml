@@ -29,11 +29,11 @@ jobs:
 
           url = "https://request.usestring.ai/v1/integrations/odeon/cinemas"
           body = json.dumps({
-    "query": "ODEON Luxe Leicester Square",
-    "postcode": "WC2H 7JY",
-    "location": "London, United Kingdom",
-    "limit": 5,
-}).encode("utf-8")
+              "query": "ODEON Luxe Leicester Square",
+              "postcode": "WC2H 7JY",
+              "location": "London, United Kingdom",
+              "limit": 5,
+          }).encode("utf-8")
           request = urllib.request.Request(
               url,
               data=body,
@@ -103,5 +103,15 @@ jobs:
               if payload and isinstance(payload[0], dict):
                   print("FIRST_CINEMA_NAME:", payload[0].get("name", "not supplied"))
 
-          print("RESULT: STRING_API_REQUEST_SUCCEEDED")
+          if isinstance(payload, list):
+              result_count = len(payload)
+          elif isinstance(payload, dict):
+              result_count = len(records) if records is not None else 0
+          else:
+              result_count = 0
+
+          if result_count:
+              print("RESULT: CINEMA_RESULTS_RETURNED")
+          else:
+              print("RESULT: REQUEST_OK_BUT_ZERO_CINEMAS")
           PY
