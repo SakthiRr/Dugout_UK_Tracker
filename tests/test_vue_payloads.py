@@ -88,3 +88,46 @@ def test_parse_vue_ticket_prices_preserves_face_prices_and_restrictions():
     assert [x["price_pence"] for x in tickets] == [1299, 999]
     assert tickets[0]["currency"] == "GBP"
     assert tickets[1]["member_only"] is True
+
+
+
+def test_parse_nested_vue_api_collection_shapes():
+    cinemas = parse_uk_cinemas({"result": {"cinemas": {"items": [
+        {"cinemaId": "10051", "cinemaName": "Accrington", "venueCurrency": "GBP"},
+        {"cinemaId": "20001", "cinemaName": "Dublin", "venueCurrency": "EUR"},
+    ]}}})
+    assert [venue.source_venue_id for venue in cinemas] == ["10051"]
+
+    films = parse_vue_films({"result": {"films": {"items": [
+        {"filmId": "F1", "filmTitle": "Example Movie", "hasSessions": True},
+        {"filmId": "F2", "filmTitle": "Other Movie", "hasSessions": True},
+    ]}}, "Example Movie")
+    assert [film["filmId"] for film in films] == ["F1"]
+
+    prices = parse_vue_ticket_prices({"result": {"tickets": {"items": [
+        {"code": "ADULT", "name": "Adult", "priceInCents": 1299},
+        {"code": "CHILD", "name": "Child", "priceInCents": 899},
+    ]}}})
+    assert [ticket["price_pence"] for ticket in prices] == [1299, 899]
+
+
+def test_parse_vue_dates_uses_valid_iso_prefix_without_regex_escape_bug():
+    assert parse_vue_dates({"result": [
+        "2026-12-20T00:00:00Z",
+        "2026-12-21",
+        "invalid",
+    ]}) == ["2026-12-20", "2026-12-21"]
+
+
+def test_parse_vue_showing_groups_supports_alternate_start_and_screen_fields():
+    film = {"filmId": "F1", "filmTitle": "Example Movie"}
+    shows = parse_vue_showing_groups({"result": [{
+        "sessions": [{
+            "sessionId": "S2",
+            "showingTime": "2026-12-22T20:00:00",
+            "screen": "Screen 4",
+        }]
+    }]}, "10051", "Accrington", film, "Example Movie")
+    assert len(shows) == 1
+    assert shows[0].source_screening_id == "S2"
+    assert shows[0].screen_name == "Screen 4"
