@@ -28,7 +28,7 @@ class EqualWeightATPTests(unittest.TestCase):
         })
 
         self.assertEqual(result["category_count"], 3)
-        self.assertEqual(result["atp_pence"], 1066)
+        self.assertAlmostEqual(result["atp_pence"], 1065.6666667, places=5)
 
     def test_duplicate_area_rows_are_counted_once(self):
         result = CollectorRunner._calculate_equal_weight_atp({
@@ -153,7 +153,7 @@ class EqualWeightATPTests(unittest.TestCase):
             ],
         })
 
-        self.assertEqual(60 * atp["atp_pence"], 63960)
+        self.assertEqual(round(60 * atp["atp_pence"]), 63940)
 
 
 if __name__ == "__main__":
