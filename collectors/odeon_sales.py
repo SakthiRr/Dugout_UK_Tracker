@@ -54,6 +54,104 @@ class OdeonSalesCollector(OdeonCollector):
             return []
         return value if isinstance(value, list) else [value]
 
+    def capture_availability_summary(self, showtime_id):
+        """Capture Vista's showtime-level availability summary.
+
+        This is not a sold-seat feed: unavailable seats may include held,
+        house, blocked or otherwise unavailable seats.
+        """
+        showtime_id = str(showtime_id)
+        path = f"showtimes/{showtime_id}/availability"
+
+        try:
+            payload = self._get(path)
+            summary = payload.get("showtimeAvailability") or payload
+            if not isinstance(summary, dict):
+                return {
+                    "success": False,
+                    "reason": "INVALID_AVAILABILITY_RESPONSE",
+                    "showtime_id": showtime_id,
+                    "raw_payload": payload,
+                }
+
+            area_summaries = summary.get("areaCategorySeatSummaries") or []
+            if not isinstance(area_summaries, list):
+                area_summaries = []
+
+            parsed_areas = []
+            for area in area_summaries:
+                if not isinstance(area, dict):
+                    continue
+                total = area.get("totalCount")
+                available = area.get("availableCount")
+                if not isinstance(total, int) or not isinstance(available, int):
+                    continue
+                if total < 0 or available < 0 or available > total:
+                    continue
+                parsed_areas.append({
+                    "area_category_id": area.get("areaCategoryId"),
+                    "total_count": total,
+                    "available_count": available,
+                    "unavailable_count": total - available,
+                })
+
+            if parsed_areas:
+                total_count = sum(x["total_count"] for x in parsed_areas)
+                available_count = sum(
+                    x["available_count"] for x in parsed_areas
+                )
+                calculation_basis = "area_category_summaries"
+            else:
+                seat_summary = summary.get("seatSummary") or {}
+                if not isinstance(seat_summary, dict):
+                    seat_summary = {}
+                total_count = seat_summary.get("totalCount")
+                available_count = seat_summary.get("availableCount")
+                if (
+                    not isinstance(total_count, int)
+                    or not isinstance(available_count, int)
+                    or total_count < 0
+                    or available_count < 0
+                    or available_count > total_count
+                ):
+                    return {
+                        "success": False,
+                        "reason": "AVAILABILITY_COUNTS_MISSING_OR_INVALID",
+                        "showtime_id": showtime_id,
+                        "raw_payload": payload,
+                    }
+                calculation_basis = "overall_seat_summary"
+
+            unavailable_count = total_count - available_count
+            occupancy_estimate = (
+                round(unavailable_count / total_count * 100, 2)
+                if total_count else None
+            )
+
+            return {
+                "success": True,
+                "captured_at": datetime.now(timezone.utc).isoformat(),
+                "showtime_id": showtime_id,
+                "is_sold_out": summary.get("isSoldOut"),
+                "total_seats": total_count,
+                "available_seats": available_count,
+                "unavailable_seats": unavailable_count,
+                "occupancy_estimate": occupancy_estimate,
+                "calculation_basis": calculation_basis,
+                "area_category_summaries": parsed_areas,
+                "sales_status": "AVAILABILITY_DERIVED_ESTIMATE_NOT_CONFIRMED_SALES",
+                "raw_payload": payload,
+            }
+        except Exception as error:
+            return {
+                "success": False,
+                "reason": f"{type(error).__name__}: {str(error)[:250]}",
+                "showtime_id": showtime_id,
+                "source_url": (
+                    self.api_base + path if self.api_base else path
+                ),
+            }
+
     def capture_seat_map(self, showtime_id):
         """Fetch layout + availability and preserve every raw seat status."""
         showtime_id = str(showtime_id)
