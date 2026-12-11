@@ -8,7 +8,7 @@ public /whats-on directory and writes discovered venues to SQLite.
 from collectors.vue_public import parse_vue_cinema_directory
 from tracker.cinemas import CinemaManager
 
-VUE_DIRECTORY_URL = "https://www.myvue.com/whats-on"
+VUE_DIRECTORY_URL = "https://www.myvue.com/"
 
 
 def sync_vue_public_directory(html_text, database=None):
@@ -37,5 +37,5 @@ def sync_vue_public_directory(html_text, database=None):
         ),
     )
     result["source"] = VUE_DIRECTORY_URL
-    result["parser"] = "public_whats_on_links"
+    result["parser"] = "public_homepage_venue_selector"
     return result
