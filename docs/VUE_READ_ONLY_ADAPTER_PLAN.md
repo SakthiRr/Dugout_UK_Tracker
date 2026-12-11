@@ -57,3 +57,10 @@ Do not bypass login, CAPTCHA, bot controls, geo restrictions, or other access co
 ## Current validation
 
 GitHub Actions unit-test workflow completed successfully for the Vue parser commits on 11 December 2026. This validates the local parsing tests only; it does not validate live Vue access, current production payloads, permission, or sold-seat semantics.
+
+
+## New reference evidence (11 December 2026)
+
+A dedicated Vue collector has now been inspected in [RoshBeed/showtimes](https://github.com/RoshBeed/showtimes), including its Playwright WebKit browser transport. It demonstrates a live showtime collection design that opens the ordinary Vue website, uses same-origin requests from the page, checks for HTTP 401/403/429 and visible human-verification challenges, and stops when challenged. Its Vue adapter reads cinema/film/showing data and records session metadata plus a sold-out boolean. It does not collect individual seat maps or ticket-category prices, and a sold-out boolean is not a sold-seat count.
+
+This reference narrows the showtime-source gap but does not establish Vue permission or solve Dugout's seat-sales requirements. See [VUE_LIVE_ACCESS_REFERENCE.md](VUE_LIVE_ACCESS_REFERENCE.md) for the comparison and next-step gates. Keep the live adapter disabled until permitted access is confirmed; do not bypass challenges or access controls.
