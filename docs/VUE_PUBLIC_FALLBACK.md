@@ -58,8 +58,8 @@ The public /whats-on page currently returned no usable movie/session listing in 
 ## Current status
 
 - Public-page fallback design: documented.
-- Public /legal/accessibility page: live page extraction exposes a venue-specific accessibility link list; venue links can be followed to canonical public cinema pages.
-- The visible list includes Republic of Ireland venues (Dublin and Limerick); the UK tracker explicitly excludes those two slugs. Recheck this exclusion if Vue adds venues or changes the directory.
+- Earlier research observed a venue-specific link list on /legal/accessibility, including Republic of Ireland venues (Dublin and Limerick); the UK parser excludes those two slugs.
+- Latest GitHub Actions smoke test received HTTP 403 from /legal/accessibility. The runner cannot currently retrieve the directory, so no live venue sync is verified. Treat the earlier page observation as research, not current runner access.
 - Homepage venue selector: search-indexed content lists venues, but rendered homepage extraction does not expose the selector consistently.
 - Public sitemap: declared in robots.txt, but not yet parsed or validated.
 - Public cinema page extraction: parser exists but raw live HTML structure still needs validation.
@@ -69,4 +69,4 @@ The public /whats-on page currently returned no usable movie/session listing in 
 
 ## Permission request
 
-The prepared message for Vue customer-service chat is maintained in [VUE_PERMISSION_REQUEST.md](VUE_PERMISSION_REQUEST.md). Do not activate automated showtime or sales collection until an authorised source and its data semantics are confirmed.
+The prepared message for Vue customer-service chat is maintained in [VUE_PERMISSION_REQUEST.md](VUE_PERMISSION_REQUEST.md). Do not activate automated showtime or sales collection until an authorised source and its data semantics are confirmed. See [VUE_INTEGRATION_STATUS.md](VUE_INTEGRATION_STATUS.md) for the current 403 result and next steps.
