@@ -12,6 +12,9 @@ from urllib.parse import urlparse
 from collectors.base import CinemaVenue
 
 VUE_HOST = "www.myvue.com"
+# The official accessibility index currently includes these Republic of
+# Ireland venues as well as UK venues. This tracker is UK-only.
+VUE_NON_UK_VENUE_SLUGS = {"dublin", "limerick"}
 CINEMA_PATH = re.compile(r"^/cinema/([^/?#]+)(?:/(?:whats-on|accessibility))?/?$")
 
 
@@ -218,6 +221,8 @@ def parse_vue_cinema_directory(html_text, page_url):
     venues = []
     seen = set()
     for slug, name in parser.links:
+        if slug.casefold() in VUE_NON_UK_VENUE_SLUGS:
+            continue
         if slug in seen:
             continue
         seen.add(slug)
