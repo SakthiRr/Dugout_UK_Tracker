@@ -271,3 +271,41 @@ def parse_vue_ticket_prices(payload):
             "raw_metadata": item,
         })
     return parsed
+
+
+def filter_vue_showtimes(shows, start_date, end_date):
+    """Keep screenings inside an inclusive ISO date range and deduplicate IDs.
+
+    Dates are compared as ISO YYYY-MM-DD strings after strict validation.
+    The first occurrence of a source screening ID is retained.
+    """
+    from datetime import date
+
+    try:
+        start = date.fromisoformat(str(start_date))
+        end = date.fromisoformat(str(end_date))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("start_date and end_date must be valid ISO dates") from exc
+
+    if end < start:
+        raise ValueError("end_date must be on or after start_date")
+
+    filtered = []
+    seen = set()
+    for show in shows or []:
+        screening_id = getattr(show, "source_screening_id", None)
+        raw_date = getattr(show, "screening_date", None)
+        if not screening_id or not raw_date:
+            continue
+        try:
+            screening_date = date.fromisoformat(str(raw_date))
+        except (TypeError, ValueError):
+            continue
+        if not start <= screening_date <= end:
+            continue
+        key = str(screening_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        filtered.append(show)
+    return filtered
