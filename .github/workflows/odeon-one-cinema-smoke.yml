@@ -1,0 +1,72 @@
+name: ODEON One-Cinema Read-Only Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      movie_title:
+        description: "Movie title to check"
+        required: true
+        default: "King"
+        type: string
+      start_date:
+        description: "Start date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-20"
+        type: string
+      end_date:
+        description: "End date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-24"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odeon-one-cinema-smoke-test
+  cancel-in-progress: false
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Validate input dates
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import date
+          start = date.fromisoformat(os.environ["START_DATE"])
+          end = date.fromisoformat(os.environ["END_DATE"])
+          if end < start:
+              raise SystemExit("End date cannot be before start date.")
+          if (end - start).days > 7:
+              raise SystemExit("Smoke test is limited to 8 calendar days.")
+          PY
+
+      - name: Run one-cinema read-only test
+        env:
+          MOVIE_TITLE: ${{ inputs.movie_title }}
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          python -m scripts.odeon_smoke_test \
+            --movie "$MOVIE_TITLE" \
+            --start-date "$START_DATE" \
+            --end-date "$END_DATE"
