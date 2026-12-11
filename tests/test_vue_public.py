@@ -3,6 +3,7 @@ import json
 from collectors.vue_public import (
     parse_vue_sitemap,
     parse_vue_public_cinema_page,
+    parse_vue_cinema_directory,
 )
 
 
@@ -74,3 +75,29 @@ def test_public_cinema_parser_supports_jsonld_graph():
     )
     assert venue.name == "Vue Test Cinema"
     assert venue.address == "Test Street, Test Town"
+
+
+
+def test_parse_public_whats_on_cinema_directory_links():
+    html = """
+    <a href="/cinema/finchley-road/whats-on">London - Finchley Road</a>
+    <a href="https://www.myvue.com/cinema/acc rington/whats-on">Bad slug</a>
+    <a href="/cinema/finchley-road">Duplicate venue</a>
+    <a href="/book-tickets/summary/123">Booking path</a>
+    <a href="https://example.com/cinema/other/whats-on">Other host</a>
+    <a href="/cinema/glasgow-fort/whats-on">Glasgow (Glasgow Fort Shopping Centre)</a>
+    """
+    venues = parse_vue_cinema_directory(
+        html, "https://www.myvue.com/whats-on"
+    )
+    assert [(v.source_venue_id, v.name) for v in venues] == [
+        ("finchley-road", "London - Finchley Road"),
+        ("glasgow-fort", "Glasgow (Glasgow Fort Shopping Centre)"),
+    ]
+
+
+def test_directory_parser_requires_public_whats_on_url():
+    assert parse_vue_cinema_directory(
+        '<a href="/cinema/test/whats-on">Test</a>',
+        "https://www.myvue.com/book-tickets/summary/123",
+    ) == []
