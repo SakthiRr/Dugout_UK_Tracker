@@ -104,6 +104,118 @@ class CinemaManager:
                 ),
             )
 
+    def sync_operator_venues(
+        self,
+        venues,
+        operator_code,
+        source_url_builder=None,
+    ):
+        """Upsert operator venue metadata without deactivating unseen venues.
+
+        This supports partial public directories: a venue missing from one
+        page response is not assumed closed or removed.
+        """
+        synced = 0
+        created = 0
+        updated = 0
+
+        with self.database.session() as connection:
+            operator = connection.execute(
+                "SELECT id FROM operators WHERE code = ? AND active = 1",
+                (operator_code,),
+            ).fetchone()
+            if not operator:
+                raise ValueError(f"Unknown or inactive operator: {operator_code}")
+
+            for venue in venues:
+                source_id = str(getattr(venue, "source_venue_id", "") or "").strip()
+                name = str(getattr(venue, "name", "") or "").strip()
+                if not source_id or not name:
+                    continue
+
+                source_url = (
+                    source_url_builder(venue)
+                    if callable(source_url_builder) else None
+                )
+                existing = connection.execute(
+                    """
+                    SELECT cinema_id
+                    FROM cinema_sources
+                    WHERE operator_id = ? AND source_venue_id = ?
+                    """,
+                    (operator["id"], source_id),
+                ).fetchone()
+
+                if existing:
+                    cinema_id = existing["cinema_id"]
+                    connection.execute(
+                        """
+                        UPDATE cinemas
+                        SET name = ?, city = COALESCE(?, city),
+                            postcode = COALESCE(?, postcode),
+                            address = COALESCE(?, address),
+                            country = 'UK', active = 1
+                        WHERE id = ?
+                        """,
+                        (
+                            name,
+                            getattr(venue, "city", None),
+                            getattr(venue, "postcode", None),
+                            getattr(venue, "address", None),
+                            cinema_id,
+                        ),
+                    )
+                    connection.execute(
+                        """
+                        UPDATE cinema_sources
+                        SET source_name = ?, source_url = ?,
+                            last_seen_at = CURRENT_TIMESTAMP, active = 1
+                        WHERE operator_id = ? AND source_venue_id = ?
+                        """,
+                        (name, source_url, operator["id"], source_id),
+                    )
+                    updated += 1
+                else:
+                    cursor = connection.execute(
+                        """
+                        INSERT INTO cinemas (name, address, city, postcode, country)
+                        VALUES (?, ?, ?, ?, 'UK')
+                        """,
+                        (
+                            name,
+                            getattr(venue, "address", None),
+                            getattr(venue, "city", None),
+                            getattr(venue, "postcode", None),
+                        ),
+                    )
+                    cinema_id = cursor.lastrowid
+                    connection.execute(
+                        """
+                        INSERT INTO cinema_sources (
+                            cinema_id, operator_id, source_venue_id,
+                            source_name, source_url
+                        )
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (
+                            cinema_id,
+                            operator["id"],
+                            source_id,
+                            name,
+                            source_url,
+                        ),
+                    )
+                    created += 1
+
+                synced += 1
+
+        return {
+            "operator_code": operator_code,
+            "synced": synced,
+            "created": created,
+            "updated": updated,
+        }
+
     def add_screen(
         self,
         cinema_id,
