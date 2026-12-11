@@ -24,9 +24,9 @@ Dugout must not crawl or automate paths disallowed by Vue's robots.txt. Do not a
 
 Allowed candidate sources, subject to ordinary public access and current site rules:
 
-1. Vue sitemap, for public cinema-page URLs.
+1. Vue homepage “Choose your Vue” venue selector, for public cinema-page links.
 2. Public cinema information pages, for venue names, addresses, and public venue metadata.
-3. Public /whats-on page, for information actually rendered there.
+3. Public /whats-on page, where information is actually rendered there.
 
 The public /whats-on page currently returned no usable movie/session listing in the page content inspected on 11 December 2026. Its visible page text says Vue updates the screening schedule on Tuesdays for the following Friday-to-Thursday week.
 
@@ -58,7 +58,8 @@ The public /whats-on page currently returned no usable movie/session listing in 
 ## Current status
 
 - Public-page fallback design: documented.
+- Public homepage venue selector: search-indexed public content lists UK and Ireland venues; raw HTML link structure still needs live validation.
 - Public sitemap: declared in robots.txt, but not yet parsed or validated.
-- Public cinema page extraction: not yet implemented.
+- Public cinema page extraction: parser exists but raw live HTML structure still needs validation.
 - Public selected-movie showtime extraction: not yet validated.
 - Sales data: unavailable from this fallback unless Vue publishes explicit, reliable sales fields.
