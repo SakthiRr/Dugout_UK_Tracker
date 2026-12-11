@@ -5,6 +5,7 @@ from collectors.vue_payloads import (
     parse_vue_dates,
     parse_vue_seat_map,
     parse_vue_ticket_prices,
+    filter_vue_showtimes,
 )
 
 
@@ -131,3 +132,31 @@ def test_parse_vue_showing_groups_supports_alternate_start_and_screen_fields():
     assert len(shows) == 1
     assert shows[0].source_screening_id == "S2"
     assert shows[0].screen_name == "Screen 4"
+
+
+
+def test_filter_vue_showtimes_inclusive_range_and_deduplicates():
+    film = {"filmId": "F1", "filmTitle": "Example Movie"}
+    payload = {"result": [
+        {"sessions": [
+            {"sessionId": "BEFORE", "startTime": "2026-12-19T23:00:00"},
+            {"sessionId": "FIRST", "startTime": "2026-12-20T19:00:00"},
+            {"sessionId": "LAST", "startTime": "2026-12-22T20:00:00"},
+            {"sessionId": "AFTER", "startTime": "2026-12-23T20:00:00"},
+        ]}
+    ]}
+    shows = parse_vue_showing_groups(
+        payload, "10051", "Accrington", film, "Example Movie"
+    )
+    # Simulate a repeated source session in a second response page.
+    shows.append(shows[1])
+    filtered = filter_vue_showtimes(shows, "2026-12-20", "2026-12-22")
+    assert [show.source_screening_id for show in filtered] == ["FIRST", "LAST"]
+
+
+def test_filter_vue_showtimes_rejects_invalid_or_reversed_dates():
+    import pytest
+    with pytest.raises(ValueError):
+        filter_vue_showtimes([], "20-12-2026", "2026-12-22")
+    with pytest.raises(ValueError):
+        filter_vue_showtimes([], "2026-12-23", "2026-12-22")
