@@ -102,7 +102,6 @@ class VuePublicBrowser:
         if (
             parsed.scheme != "https"
             or parsed.netloc.lower() != VUE_HOST
-            or parsed.query
             or parsed.fragment
             or not allowed
         ):
