@@ -130,7 +130,19 @@ class VuePublicBrowser:
             self._last_request = time.monotonic()
 
         final_url = getattr(self._page, "url", "")
-        self._validate_url(final_url)
+        try:
+            self._validate_url(final_url)
+        except ValueError:
+            parsed_final = urlparse(final_url)
+            # Report only routing metadata; never print query values or fragments.
+            raise VuePublicAccessError(
+                "Vue redirected outside the public-page allowlist: "
+                f"scheme={parsed_final.scheme!r}, "
+                f"host={parsed_final.netloc!r}, "
+                f"path={parsed_final.path!r}, "
+                f"has_query={bool(parsed_final.query)}. "
+                "Navigation stopped; destination was not opened further."
+            ) from None
         status = response.status if response is not None else None
         if status in (401, 403, 429):
             raise VuePublicAccessError(
