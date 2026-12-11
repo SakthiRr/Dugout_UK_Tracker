@@ -65,3 +65,8 @@ The public /whats-on page currently returned no usable movie/session listing in 
 - Public cinema page extraction: parser exists but raw live HTML structure still needs validation.
 - Public selected-movie showtime extraction: not yet validated.
 - Sales data: unavailable from this fallback unless Vue publishes explicit, reliable sales fields.
+
+
+## Permission request
+
+The prepared message for Vue customer-service chat is maintained in [VUE_PERMISSION_REQUEST.md](VUE_PERMISSION_REQUEST.md). Do not activate automated showtime or sales collection until an authorised source and its data semantics are confirmed.
