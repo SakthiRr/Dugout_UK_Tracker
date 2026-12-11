@@ -27,7 +27,7 @@ class VueDirectoryIngestionTests(unittest.TestCase):
         self.assertEqual(result["synced"], 2)
         self.assertEqual(result["created"], 2)
         self.assertEqual(result["updated"], 0)
-        self.assertEqual(result["parser"], "public_whats_on_links")
+        self.assertEqual(result["parser"], "public_homepage_venue_selector")
 
         with self.database.session() as connection:
             rows = connection.execute(
