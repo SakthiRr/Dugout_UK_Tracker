@@ -59,6 +59,7 @@ The public /whats-on page currently returned no usable movie/session listing in 
 
 - Public-page fallback design: documented.
 - Public /legal/accessibility page: live page extraction exposes a venue-specific accessibility link list; venue links can be followed to canonical public cinema pages.
+- The visible list includes Republic of Ireland venues (Dublin and Limerick); the UK tracker explicitly excludes those two slugs. Recheck this exclusion if Vue adds venues or changes the directory.
 - Homepage venue selector: search-indexed content lists venues, but rendered homepage extraction does not expose the selector consistently.
 - Public sitemap: declared in robots.txt, but not yet parsed or validated.
 - Public cinema page extraction: parser exists but raw live HTML structure still needs validation.
