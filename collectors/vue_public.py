@@ -208,8 +208,9 @@ def parse_vue_cinema_directory(html_text, page_url):
     """
     parsed = urlparse(page_url)
     public_directory_paths = {"/", "/whats-on"}
+    normalized_path = parsed.path.rstrip("/") or "/"
     if (parsed.scheme != "https" or parsed.netloc.lower() != VUE_HOST
-            or parsed.path.rstrip("/") not in public_directory_paths):
+            or normalized_path not in public_directory_paths):
         return []
 
     parser = _CinemaLinkParser()
