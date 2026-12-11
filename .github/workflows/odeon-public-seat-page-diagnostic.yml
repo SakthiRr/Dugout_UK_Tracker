@@ -1,0 +1,30 @@
+name: ODEON public seat-page diagnostic
+
+on:
+  workflow_dispatch:
+    inputs:
+      booking_url:
+        description: "Public ODEON seat-picker URL (must include showtimeId)"
+        required: true
+        default: "https://www.odeon.co.uk/ticketing/seat-picker/?showtimeId=955-200539"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-public-page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Inspect one public seat-picker page
+        run: |
+          python scripts/odeon_public_seat_page_test.py --url "$BOOKING_URL"
+        env:
+          BOOKING_URL: ${{ inputs.booking_url }}
