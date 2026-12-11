@@ -76,6 +76,16 @@ class VuePublicBrowserTests(unittest.TestCase):
             "https://www.myvue.com/legal/accessibility/",
         )
 
+    def test_allows_query_string_on_exact_public_page(self):
+        url = "https://www.myvue.com/legal/accessibility?utm_source=github"
+        self.assertEqual(VuePublicBrowser._validate_url(url), url)
+
+    def test_still_rejects_fragment_on_public_page(self):
+        with self.assertRaises(ValueError):
+            VuePublicBrowser._validate_url(
+                "https://www.myvue.com/legal/accessibility#booking"
+            )
+
     def test_stops_on_forbidden_or_rate_limited_status(self):
         for status in (403, 429):
             url = "https://www.myvue.com/whats-on"
