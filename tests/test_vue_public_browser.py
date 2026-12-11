@@ -68,6 +68,14 @@ class VuePublicBrowserTests(unittest.TestCase):
                 "https://www.myvue.com/api/microservice/showings/cinemas"
             )
 
+    def test_allows_canonical_trailing_slash_on_public_directory(self):
+        self.assertEqual(
+            VuePublicBrowser._validate_url(
+                "https://www.myvue.com/legal/accessibility/"
+            ),
+            "https://www.myvue.com/legal/accessibility/",
+        )
+
     def test_stops_on_forbidden_or_rate_limited_status(self):
         for status in (403, 429):
             url = "https://www.myvue.com/whats-on"
