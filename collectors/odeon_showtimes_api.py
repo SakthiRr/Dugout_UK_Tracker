@@ -85,31 +85,24 @@ class OdeonShowtimesAPI:
                 raise ShowtimesAPIError(f"Missing data array from {path}")
             rows.extend(item for item in data if isinstance(item, dict))
             pages += 1
-            cursor = (payload.get("meta") or {}).get("next_cursor")
+            meta = payload.get("meta") or {}
+            cursor = meta.get("next_cursor")
             if not cursor:
                 return rows, {
                     "pages": pages,
                     "complete": True,
-                    "total_count": (payload.get("meta") or {}).get("total_count"),
-                    "data_as_of": (payload.get("meta") or {}).get("data_as_of"),
+                    "total_count": meta.get("total_count"),
+                    "data_as_of": meta.get("data_as_of"),
                 }
-        return rows, {
-            "pages": pages,
-            "complete": False,
-            "next_cursor": cursor,
-        }
+        return rows, {"pages": pages, "complete": False, "next_cursor": cursor}
 
     def discover_odeon_cinemas(self):
-        # v5 /cinemas uses cursor pagination; filter ODEON chain locally so
-        # the request only relies on documented country/per_page/cursor params.
         rows, meta = self._list_all(
-            "/cinemas",
+            f"/chains/{CHAIN_ID}/cinemas",
             {"country": COUNTRY, "per_page": 50},
         )
-        odeon = [row for row in rows if row.get("chain") == CHAIN_ID]
-        meta["all_country_cinemas_seen"] = len(rows)
-        meta["odeon_cinemas_found"] = len(odeon)
-        return odeon, meta
+        meta["odeon_cinemas_found"] = len(rows)
+        return rows, meta
 
     def search_films(self, title):
         payload = self._get(
@@ -126,15 +119,19 @@ class OdeonShowtimesAPI:
         end = date.fromisoformat(end_date)
         if end < start:
             raise ValueError("End date cannot be before start date.")
-        # API date-only bounds mean midnight in the cinema's local timezone.
-        return self._list_all(
+        rows, meta = self._list_all(
             "/showtimes",
             {
                 "country": COUNTRY,
-                "chain": CHAIN_ID,
                 "film_id": str(film_id),
                 "from": start.isoformat(),
                 "to": end.isoformat(),
                 "per_page": 50,
             },
         )
+        # The public v5 query is scoped by country, film and date. Keep only
+        # ODEON rows after reading the documented chain field in each result.
+        odeon_rows = [row for row in rows if row.get("chain") == CHAIN_ID]
+        meta["all_chain_showtimes_seen"] = len(rows)
+        meta["odeon_showtimes_found"] = len(odeon_rows)
+        return odeon_rows, meta
