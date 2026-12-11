@@ -1,7 +1,7 @@
 """Read-only ODEON discovery adapter using the Showtimes API v5.
 
 This source provides cinema and showtime discovery only. It does not expose
-seat maps, confirmed ticket sales, occupancy, or free-plan ticket prices.
+confirmed seat sales, seat maps, or free-plan ticket prices.
 """
 import os
 import time
@@ -36,9 +36,8 @@ class OdeonShowtimesAPI:
         if self.last_request and elapsed < REQUEST_GAP_SECONDS:
             time.sleep(REQUEST_GAP_SECONDS - elapsed)
         query = "?" + urlencode(params or {}) if params else ""
-        url = API_BASE + path + query
         request = Request(
-            url,
+            API_BASE + path + query,
             headers={
                 "Authorization": f"Bearer {self.token}",
                 "Accept": "application/json",
@@ -88,14 +87,29 @@ class OdeonShowtimesAPI:
             pages += 1
             cursor = (payload.get("meta") or {}).get("next_cursor")
             if not cursor:
-                return rows, {"pages": pages, "complete": True}
-        return rows, {"pages": pages, "complete": False, "next_cursor": cursor}
+                return rows, {
+                    "pages": pages,
+                    "complete": True,
+                    "total_count": (payload.get("meta") or {}).get("total_count"),
+                    "data_as_of": (payload.get("meta") or {}).get("data_as_of"),
+                }
+        return rows, {
+            "pages": pages,
+            "complete": False,
+            "next_cursor": cursor,
+        }
 
     def discover_odeon_cinemas(self):
-        return self._list_all(
-            f"/chains/{CHAIN_ID}/cinemas",
+        # v5 /cinemas uses cursor pagination; filter ODEON chain locally so
+        # the request only relies on documented country/per_page/cursor params.
+        rows, meta = self._list_all(
+            "/cinemas",
             {"country": COUNTRY, "per_page": 50},
         )
+        odeon = [row for row in rows if row.get("chain") == CHAIN_ID]
+        meta["all_country_cinemas_seen"] = len(rows)
+        meta["odeon_cinemas_found"] = len(odeon)
+        return odeon, meta
 
     def search_films(self, title):
         payload = self._get(
@@ -112,7 +126,8 @@ class OdeonShowtimesAPI:
         end = date.fromisoformat(end_date)
         if end < start:
             raise ValueError("End date cannot be before start date.")
-        payload = self._get(
+        # API date-only bounds mean midnight in the cinema's local timezone.
+        return self._list_all(
             "/showtimes",
             {
                 "country": COUNTRY,
@@ -123,7 +138,3 @@ class OdeonShowtimesAPI:
                 "per_page": 50,
             },
         )
-        showtimes = payload.get("data")
-        if not isinstance(showtimes, list):
-            raise ShowtimesAPIError("Missing showtimes data array")
-        return [item for item in showtimes if isinstance(item, dict)], payload.get("meta") or {}
