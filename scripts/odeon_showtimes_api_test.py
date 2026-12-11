@@ -8,16 +8,44 @@ import json
 import os
 import time
 from datetime import date, timedelta
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from datetime import datetime, timezone
 
 API_BASE = "https://api.showtimes-api.com/v5"
-REQUEST_GAP_SECONDS = 1.05
-MAX_PAGES = 20
+MIN_REQUEST_GAP_SECONDS = 1.2
+MAX_429_RETRIES = 3
+MAX_AUTOMATIC_WAIT_SECONDS = 10
+_last_request_at = 0.0
+
+
+def wait_for_rate_limit():
+    global _last_request_at
+    elapsed = time.monotonic() - _last_request_at
+    if _last_request_at and elapsed < MIN_REQUEST_GAP_SECONDS:
+        time.sleep(MIN_REQUEST_GAP_SECONDS - elapsed)
+
+
+def retry_after_seconds(error):
+    value = error.headers.get("Retry-After") if error.headers else None
+    if not value:
+        return 1.5
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        try:
+            reset_at = parsedate_to_datetime(value)
+            if reset_at.tzinfo is None:
+                reset_at = reset_at.replace(tzinfo=timezone.utc)
+            return max(0.0, (reset_at - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return 1.5
 
 
 def request_json(path, params, token):
+    global _last_request_at
     url = f"{API_BASE}/{path.lstrip('/')}?{urlencode(params)}"
     request = Request(
         url,
@@ -28,14 +56,29 @@ def request_json(path, params, token):
         },
         method="GET",
     )
-    try:
-        with urlopen(request, timeout=30) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except HTTPError as error:
-        body = error.read().decode("utf-8", errors="replace")[:500]
-        raise RuntimeError(f"Showtimes API returned HTTP {error.code}: {body}") from error
-    except URLError as error:
-        raise RuntimeError(f"Showtimes API connection failed: {error}") from error
+    for attempt in range(MAX_429_RETRIES + 1):
+        wait_for_rate_limit()
+        _last_request_at = time.monotonic()
+        try:
+            with urlopen(request, timeout=30) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except HTTPError as error:
+            body = error.read().decode("utf-8", errors="replace")[:500]
+            if error.code == 429:
+                delay = retry_after_seconds(error)
+                if attempt >= MAX_429_RETRIES or delay > MAX_AUTOMATIC_WAIT_SECONDS:
+                    raise RuntimeError(
+                        "Showtimes API rate limit (HTTP 429). "
+                        f"Retry-After={delay:.1f}s. No further requests were sent. "
+                        "If this is the weekly quota, wait until the provider reset; "
+                        "do not rerun repeatedly. Provider response: " + body
+                    ) from error
+                time.sleep(max(delay, MIN_REQUEST_GAP_SECONDS))
+                continue
+            raise RuntimeError(f"Showtimes API returned HTTP {error.code}: {body}") from error
+        except URLError as error:
+            raise RuntimeError(f"Showtimes API connection failed: {error}") from error
+    raise RuntimeError("Showtimes API request retries exhausted.")
 
 
 def paged_showtimes(params, token):
@@ -43,13 +86,11 @@ def paged_showtimes(params, token):
     cursor = None
     page_count = 0
     meta = {}
-    while page_count < MAX_PAGES:
+    while page_count < 20:
         query = dict(params)
         query["per_page"] = 50
         if cursor:
             query["cursor"] = cursor
-        if page_count:
-            time.sleep(REQUEST_GAP_SECONDS)
         payload = request_json("showtimes", query, token)
         batch = payload.get("data") or []
         if not isinstance(batch, list):
@@ -82,7 +123,6 @@ def main():
     if not token:
         raise SystemExit("Missing SHOWTIMES_API_TOKEN GitHub Actions secret.")
 
-    # First resolve the requested title to a provider film ID.
     film_payload = request_json(
         "films",
         {"country": "GB", "search_query": args.movie_title, "per_page": 10},
@@ -111,8 +151,6 @@ def main():
     if not film_id:
         raise RuntimeError("Matched film has no provider ID.")
 
-    # v5 showtimes are filtered by film_id; chain is filtered locally from
-    # the returned chain field because /showtimes has no chain query parameter.
     all_rows, meta, pages, complete = paged_showtimes(
         {
             "country": "GB",
