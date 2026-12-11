@@ -5,6 +5,7 @@ from pathlib import Path
 
 from tracker.database import Database
 from tracker.cinemas import CinemaManager
+from collectors.base import CinemaVenue
 
 
 class CinemaManagerTests(unittest.TestCase):
@@ -123,3 +124,53 @@ class CinemaManagerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+    def test_sync_operator_venues_creates_and_updates_without_duplicates(self):
+        venues = [
+            CinemaVenue(
+                source_venue_id="finchley-road",
+                name="Vue Finchley Road",
+                city="London",
+                postcode="NW3 6LU",
+                address="O2 Centre, Finchley Road",
+            )
+        ]
+
+        def source_url(venue):
+            return f"https://www.myvue.com/cinema/{venue.source_venue_id}/whats-on"
+
+        first = self.cinemas.sync_operator_venues(
+            venues, "vue", source_url_builder=source_url
+        )
+        second = self.cinemas.sync_operator_venues(
+            venues, "vue", source_url_builder=source_url
+        )
+
+        self.assertEqual(first, {
+            "operator_code": "vue", "synced": 1, "created": 1, "updated": 0
+        })
+        self.assertEqual(second, {
+            "operator_code": "vue", "synced": 1, "created": 0, "updated": 1
+        })
+
+        with self.cinemas.database.session() as connection:
+            cinema_count = connection.execute(
+                "SELECT COUNT(*) FROM cinemas WHERE name = 'Vue Finchley Road'"
+            ).fetchone()[0]
+            source = connection.execute(
+                """
+                SELECT cs.source_url, o.code
+                FROM cinema_sources cs
+                JOIN operators o ON o.id = cs.operator_id
+                WHERE cs.source_venue_id = 'finchley-road'
+                """
+            ).fetchone()
+
+        self.assertEqual(cinema_count, 1)
+        self.assertEqual(source["code"], "vue")
+        self.assertEqual(
+            source["source_url"],
+            "https://www.myvue.com/cinema/finchley-road/whats-on",
+        )
