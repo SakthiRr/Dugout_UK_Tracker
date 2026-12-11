@@ -201,14 +201,15 @@ class _CinemaLinkParser(HTMLParser):
 
 
 def parse_vue_cinema_directory(html_text, page_url):
-    """Extract cinema links from Vue's public /whats-on directory page.
+    """Extract cinema links from Vue's public homepage or /whats-on page.
 
-    This is an offline parser only. It requires an ordinary public directory
-    URL and only accepts links to /cinema/{slug} or /cinema/{slug}/whats-on.
+    This is an offline parser only. It accepts ordinary public directory
+    pages and links to /cinema/{slug} or /cinema/{slug}/whats-on.
     """
     parsed = urlparse(page_url)
+    public_directory_paths = {"/", "/whats-on"}
     if (parsed.scheme != "https" or parsed.netloc.lower() != VUE_HOST
-            or parsed.path.rstrip("/") != "/whats-on"):
+            or parsed.path.rstrip("/") not in public_directory_paths):
         return []
 
     parser = _CinemaLinkParser()
