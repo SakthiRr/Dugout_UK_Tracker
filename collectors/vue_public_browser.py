@@ -93,7 +93,12 @@ class VuePublicBrowser:
     def _validate_url(url):
         parsed = urlparse(url)
         path = parsed.path or "/"
-        allowed = path in _PUBLIC_FIXED_PATHS or bool(_CINEMA_PATH.fullmatch(path))
+        # Vue may canonicalise public pages by adding a trailing slash.
+        normalised_path = path.rstrip("/") or "/"
+        allowed = (
+            normalised_path in _PUBLIC_FIXED_PATHS
+            or bool(_CINEMA_PATH.fullmatch(path))
+        )
         if (
             parsed.scheme != "https"
             or parsed.netloc.lower() != VUE_HOST
