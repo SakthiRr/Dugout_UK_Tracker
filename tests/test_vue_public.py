@@ -105,3 +105,7 @@ def test_directory_parser_requires_public_whats_on_url():
         '<a href="/cinema/test/whats-on">Test</a>',
         "https://www.myvue.com/",
     )[0].source_venue_id == "test"
+    assert parse_vue_cinema_directory(
+        '<a href="/cinema/accrington/accessibility">Vue Accrington</a>',
+        "https://www.myvue.com/legal/accessibility",
+    )[0].source_venue_id == "accrington"
