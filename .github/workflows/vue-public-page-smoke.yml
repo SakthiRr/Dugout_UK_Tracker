@@ -1,0 +1,32 @@
+name: Vue Public Page Smoke Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-page-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install "playwright>=1.48,<2"
+
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Read public Vue directory and one cinema page
+        run: python scripts/vue_public_smoke_test.py
