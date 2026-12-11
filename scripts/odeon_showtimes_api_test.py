@@ -10,7 +10,7 @@ import sys
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from datetime import date
+from datetime import date, timedelta
 
 API_BASE = "https://api.showtimes-api.com/v5"
 
@@ -62,7 +62,7 @@ def main():
             "country": "GB",
             "chain": "odeon_gb",
             "from": start.isoformat(),
-            "to": end.isoformat(),
+            "to": (end + timedelta(days=1)).isoformat(),
             "per_page": 50,
         },
         token,
@@ -73,7 +73,8 @@ def main():
     print("SOURCE: Showtimes API v5")
     print("CHAIN_FILTER: odeon_gb")
     print("COUNTRY: GB")
-    print("DATE_RANGE:", start.isoformat(), "to", end.isoformat())
+    print("REQUESTED_DATE_RANGE_INCLUSIVE:", start.isoformat(), "to", end.isoformat())
+    print("API_DATE_RANGE:", start.isoformat(), "to", (end + timedelta(days=1)).isoformat(), "(exclusive end)")
     print("MOVIE_REQUESTED:", args.movie_title)
     print("ODEON_SHOWTIMES_RETURNED:", len(rows))
     print("TOTAL_COUNT_REPORTED:", meta.get("total_count"))
