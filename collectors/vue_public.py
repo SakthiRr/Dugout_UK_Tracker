@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from collectors.base import CinemaVenue
 
 VUE_HOST = "www.myvue.com"
-CINEMA_PATH = re.compile(r"^/cinema/([^/?#]+)(?:/whats-on)?/?$")
+CINEMA_PATH = re.compile(r"^/cinema/([^/?#]+)(?:/(?:whats-on|accessibility))?/?$")
 
 
 class _SitemapLocParser(HTMLParser):
@@ -201,13 +201,13 @@ class _CinemaLinkParser(HTMLParser):
 
 
 def parse_vue_cinema_directory(html_text, page_url):
-    """Extract cinema links from Vue's public homepage or /whats-on page.
+    """Extract cinema links from Vue's public directory or accessibility index.
 
-    This is an offline parser only. It accepts ordinary public directory
-    pages and links to /cinema/{slug} or /cinema/{slug}/whats-on.
+    This is an offline parser only. It accepts the public homepage,
+    /whats-on, or /legal/accessibility and extracts Vue cinema links.
     """
     parsed = urlparse(page_url)
-    public_directory_paths = {"/", "/whats-on"}
+    public_directory_paths = {"/", "/whats-on", "/legal/accessibility"}
     normalized_path = parsed.path.rstrip("/") or "/"
     if (parsed.scheme != "https" or parsed.netloc.lower() != VUE_HOST
             or normalized_path not in public_directory_paths):
