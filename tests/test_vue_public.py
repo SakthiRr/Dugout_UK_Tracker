@@ -96,6 +96,18 @@ def test_parse_public_whats_on_cinema_directory_links():
     ]
 
 
+def test_directory_excludes_republic_of_ireland_venues():
+    html = """
+    <a href="/cinema/dublin/whats-on">Dublin</a>
+    <a href="/cinema/limerick/whats-on">Limerick</a>
+    <a href="/cinema/glasgow-fort/whats-on">Glasgow Fort</a>
+    """
+    venues = parse_vue_cinema_directory(
+        html, "https://www.myvue.com/legal/accessibility"
+    )
+    assert [venue.source_venue_id for venue in venues] == ["glasgow-fort"]
+
+
 def test_directory_parser_requires_public_whats_on_url():
     assert parse_vue_cinema_directory(
         '<a href="/cinema/test/whats-on">Test</a>',
