@@ -164,3 +164,66 @@ def parse_vue_public_cinema_page(html_text, page_url):
             address=address or None,
         )
     return None
+
+
+
+class _CinemaLinkParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self._active = None
+        self._parts = []
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "a":
+            return
+        href = dict(attrs).get("href", "")
+        parsed = urlparse(href)
+        match = CINEMA_PATH.fullmatch(parsed.path)
+        if parsed.netloc and parsed.netloc.lower() != VUE_HOST:
+            return
+        if not match:
+            return
+        self._active = match.group(1)
+        self._parts = []
+
+    def handle_data(self, data):
+        if self._active is not None:
+            self._parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "a" and self._active is not None:
+            name = " ".join("".join(self._parts).split())
+            if name:
+                self.links.append((self._active, name))
+            self._active = None
+            self._parts = []
+
+
+def parse_vue_cinema_directory(html_text, page_url):
+    """Extract cinema links from Vue's public /whats-on directory page.
+
+    This is an offline parser only. It requires an ordinary public directory
+    URL and only accepts links to /cinema/{slug} or /cinema/{slug}/whats-on.
+    """
+    parsed = urlparse(page_url)
+    if (parsed.scheme != "https" or parsed.netloc.lower() != VUE_HOST
+            or parsed.path.rstrip("/") != "/whats-on"):
+        return []
+
+    parser = _CinemaLinkParser()
+    parser.feed(html_text or "")
+    venues = []
+    seen = set()
+    for slug, name in parser.links:
+        if slug in seen:
+            continue
+        seen.add(slug)
+        venues.append(CinemaVenue(
+            source_venue_id=slug,
+            name=name,
+            city=None,
+            postcode=None,
+            address=None,
+        ))
+    return venues
