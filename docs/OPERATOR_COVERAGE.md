@@ -9,7 +9,7 @@ The six active operators are **Cineworld, ODEON, Vue, Showcase, The Light and Om
 | Operator | Scope status | Collector status |
 |---|---|---|
 | Cineworld | Active | Existing reference collector |
-| ODEON | Active | Implemented; live access unresolved |
+| ODEON | Active | Free showtime discovery verified; seat and price access unresolved |
 | Vue | Active | Research completed; collector not implemented |
 | Showcase | Active | Research completed; collector not implemented |
 | The Light | Active | Research completed; collector not implemented |
