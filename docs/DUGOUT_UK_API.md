@@ -32,7 +32,7 @@ Python methods: `health()`, `operators()`, `dashboard()`, and filtered/paginated
 
 ## Free-first deployment
 
-GitHub Actions runs collectors and the exporter. GitHub Pages can serve generated static JSON as API-style read endpoints. GitHub Pages is not an always-on Python server. A continuously running HTTP API would need separate hosting and is outside this first milestone.
+GitHub Actions runs collectors and the exporter in the same workflow job, using the same restored SQLite database. After a successful database integrity check, the workflow exports and validates the four JSON files, then commits only those generated JSON files to `data/api/`. The SQLite database itself remains an Actions artifact and is not committed. The workflow has `contents: write` permission for this automated publication. GitHub Pages can later serve these static JSON files as API-style read endpoints; GitHub Pages is not an always-on Python server. A continuously running HTTP API would need separate hosting and is outside this first milestone.
 
 ## Run
 
@@ -42,7 +42,7 @@ After initializing the existing database and running collectors:
 python -m scripts.export_api_data
 ```
 
-JSON files are written to `data/api/`. The export includes up to 5,000 screenings. The Python service supports filters and pagination for larger datasets.
+JSON files are written to `data/api/`. The export includes up to 5,000 screenings. The Python service supports filters and pagination for larger datasets. During a manual tracking workflow run, export and JSON validation happen automatically after the database checkpoint, and the generated files are pushed to the repository.
 
 ## Validation
 
