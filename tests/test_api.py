@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from api.service import DugoutAPI
-from api.export import export_api
+from scripts.export_api_data import export_api
 from tracker.database import Database
 
 
@@ -54,8 +54,10 @@ class DugoutAPITests(unittest.TestCase):
             "health.json", "operators.json", "dashboard.json", "screenings.json"
         })
         for filename in exported:
-            with (self.output_dir / filename).open(encoding="utf-8") as handle:
+            path = self.output_dir / filename
+            with path.open(encoding="utf-8") as handle:
                 json.load(handle)
+            self.assertTrue(path.read_bytes().endswith(b"\n"))
 
 
 if __name__ == "__main__":
