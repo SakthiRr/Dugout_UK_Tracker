@@ -2,7 +2,7 @@
 
 ## Purpose
 
-DUGOUT UK API is the shared normalized data interface for the Universal UK Cinema Tracker. Independent chain collectors retrieve data from their permitted sources and write into the existing central SQLite schema. The API reads that database and presents consistent cross-chain views.
+DUGOUT UK API is the shared normalized data interface for the Universal UK Cinema Tracker. Independent chain collectors retrieve data from permitted sources and write into the existing central SQLite schema. The API reads that database and presents consistent cross-chain views.
 
 ## Initial components
 
@@ -42,7 +42,15 @@ After initializing the existing database and running collectors:
 python -m scripts.export_api_data
 ```
 
-JSON files are written to `data/api/`. The export includes up to 5,000 screenings. Use the service method with filters and pagination for larger datasets.
+JSON files are written to `data/api/`. The export includes up to 5,000 screenings. The Python service supports filters and pagination for larger datasets.
+
+## Validation
+
+The repository workflow `.github/workflows/tests.yml` runs:
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## Limitation
 
