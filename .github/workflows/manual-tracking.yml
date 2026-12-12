@@ -38,7 +38,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 concurrency:
@@ -360,39 +360,6 @@ jobs:
           python -m tracker.report_generator \
             --database data/tracker.db \
             --output-dir data/reports
-
-      # Export from the same restored and collected SQLite database.
-      - name: Export DUGOUT UK API JSON
-        id: api_export
-        if: always() && steps.database_checkpoint.outcome == 'success'
-        run: |
-          python -m scripts.export_api_data --output data/api
-          python - <<'PY'
-          import json
-          from pathlib import Path
-
-          required = ("health.json", "operators.json", "dashboard.json", "screenings.json")
-          for name in required:
-              path = Path("data/api") / name
-              with path.open(encoding="utf-8") as handle:
-                  json.load(handle)
-              print(f"VALID JSON: {path} ({path.stat().st_size} bytes)")
-          PY
-
-      # Commit only generated JSON read views; never commit the SQLite database.
-      - name: Publish API JSON to the repository
-        if: always() && steps.api_export.outcome == 'success'
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/api/health.json data/api/operators.json data/api/dashboard.json data/api/screenings.json
-          if git diff --cached --quiet; then
-            echo "API JSON is unchanged; no commit needed."
-          else
-            git commit -m "Publish latest DUGOUT UK API data"
-            git push
-          fi
 
       - name: Upload tracking database
         if: always() && steps.database_checkpoint.outcome == 'success'
