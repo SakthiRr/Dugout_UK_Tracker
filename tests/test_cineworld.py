@@ -227,6 +227,15 @@ class CineworldCollectorTests(unittest.TestCase):
         self.assertEqual(shows[0].start_time, "19:00")
         self.assertEqual(shows[0].source_film_id, "FILM-001")
         self.assertEqual(shows[0].source_movie_title, "King")
+        venue_trace = self.collector.diagnostics["venue_diagnostics"][0]
+        self.assertEqual(
+            venue_trace["related_films"][0]["title"],
+            "King",
+        )
+        self.assertEqual(
+            venue_trace["related_films"][1]["title"],
+            "Another Movie",
+        )
 
     @patch("time.sleep")
     def test_discovers_unseen_language_version(self, mock_sleep):
