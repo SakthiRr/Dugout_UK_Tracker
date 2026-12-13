@@ -143,6 +143,7 @@ class CineworldCollector(CinemaCollector):
             "matching_showtimes": 0,
             "film_titles": set(),
             "candidate_film_metadata": {},
+            "venue_diagnostics": [],
             "matched_languages": set(),
             "errors": [],
         }
@@ -373,6 +374,42 @@ class CineworldCollector(CinemaCollector):
                     self.diagnostics["showtimes_returned"] += len(
                         showtimes
                     )
+
+                    # Keep a compact per-venue trace so missing screenings
+                    # can be separated into absent film metadata, mismatched
+                    # film IDs, or genuinely absent showtime records.
+                    showtime_film_counts = Counter(
+                        str(item.get("filmId"))
+                        for item in showtimes
+                        if item.get("filmId") is not None
+                    )
+                    candidate_ids = sorted(film_metadata.keys())
+                    self.diagnostics["venue_diagnostics"].append({
+                        "venue_id": source_id,
+                        "venue_name": venue.name,
+                        "business_date": business_date,
+                        "showtimes_returned": len(showtimes),
+                        "candidate_films": [
+                            {
+                                "film_id": film_id,
+                                "title": (
+                                    film_metadata[film_id].get("title", {}).get("text", "")
+                                    if isinstance(film_metadata[film_id].get("title"), dict)
+                                    else str(film_metadata[film_id].get("title") or "")
+                                ),
+                            }
+                            for film_id in candidate_ids
+                        ],
+                        "candidate_film_showtime_counts": {
+                            film_id: showtime_film_counts.get(film_id, 0)
+                            for film_id in candidate_ids
+                        },
+                        "other_showtime_film_ids": [
+                            {"film_id": film_id, "count": count}
+                            for film_id, count in showtime_film_counts.most_common(20)
+                            if film_id not in film_metadata
+                        ],
+                    })
 
                     for show in showtimes:
                         film_id = show.get("filmId")
