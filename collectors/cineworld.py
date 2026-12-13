@@ -98,7 +98,7 @@ def identify_movie_version(
 
     while True:
         match = re.fullmatch(
-            r"(.*?)\\s*[\\(\\[]\\s*([^\\)\\]]+?)\\s*[\\)\\]]\\s*",
+            r"(.*?)\s*[\(\[]\s*([^\)\]]+?)\s*[\)\]]\s*",
             base_title,
         )
 
@@ -115,7 +115,7 @@ def identify_movie_version(
     version_labels = [
         label
         for label in reversed(suffix_labels)
-        if not re.fullmatch(r"(?:19|20)\\d{2}", label)
+        if not re.fullmatch(r"(?:19|20)\d{2}", label)
     ]
     detected_language = version_labels[-1] if version_labels else None
 
