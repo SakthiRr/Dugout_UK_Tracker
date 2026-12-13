@@ -53,6 +53,30 @@ class MovieVersionMatchingTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result["language"], "Tamil")
 
+    def test_year_and_language_suffixes_match(self):
+        result = identify_movie_version(
+            "Dada (2026) (Telugu)",
+            "Dada",
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["language"], "Telugu")
+
+    def test_year_suffix_is_not_reported_as_language(self):
+        result = identify_movie_version(
+            "Dada (2026)",
+            "Dada",
+        )
+        self.assertIsNotNone(result)
+        self.assertIsNone(result["language"])
+
+    def test_square_bracket_year_and_language_suffixes_match(self):
+        result = identify_movie_version(
+            "Dada [2026] [Tamil]",
+            "Dada",
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["language"], "Tamil")
+
     def test_api_language_takes_precedence(self):
         result = identify_movie_version(
             "King (Hindi)",
