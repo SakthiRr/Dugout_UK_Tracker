@@ -384,11 +384,31 @@ class CineworldCollector(CinemaCollector):
                         if item.get("filmId") is not None
                     )
                     candidate_ids = sorted(film_metadata.keys())
+                    related_films = []
+                    for related_film in films:
+                        related_film_id = related_film.get("id")
+                        related_title_data = related_film.get("title", {})
+                        related_title = (
+                            related_title_data.get("text", "")
+                            if isinstance(related_title_data, dict)
+                            else str(related_title_data or "")
+                        )
+                        if related_title:
+                            related_films.append({
+                                "film_id": (
+                                    str(related_film_id)
+                                    if related_film_id is not None
+                                    else None
+                                ),
+                                "title": related_title,
+                            })
+
                     self.diagnostics["venue_diagnostics"].append({
                         "venue_id": source_id,
                         "venue_name": venue.name,
                         "business_date": business_date,
                         "showtimes_returned": len(showtimes),
+                        "related_films": related_films[:100],
                         "candidate_films": [
                             {
                                 "film_id": film_id,
