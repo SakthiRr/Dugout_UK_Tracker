@@ -403,12 +403,47 @@ class CineworldCollector(CinemaCollector):
                                 "title": related_title,
                             })
 
+                    candidate_showtimes = []
+                    for item in showtimes:
+                        item_film_id = item.get("filmId")
+                        item_film_key = (
+                            str(item_film_id)
+                            if item_film_id is not None
+                            else None
+                        )
+                        if item_film_key not in film_metadata:
+                            continue
+                        item_starts_at = item.get("schedule", {}).get("startsAt")
+                        if not item.get("id") or not item_starts_at:
+                            continue
+                        try:
+                            item_start = datetime.fromisoformat(
+                                item_starts_at.replace("Z", "+00:00")
+                            ).astimezone(UK_TZ)
+                        except (TypeError, ValueError):
+                            continue
+                        item_film = film_metadata[item_film_key]
+                        item_title_data = item_film.get("title", {})
+                        item_title = (
+                            item_title_data.get("text", "")
+                            if isinstance(item_title_data, dict)
+                            else str(item_title_data or "")
+                        )
+                        candidate_showtimes.append({
+                            "showtime_id": str(item["id"]),
+                            "film_id": item_film_key,
+                            "movie_title": item_title,
+                            "screening_date": item_start.date().isoformat(),
+                            "start_time": item_start.strftime("%H:%M"),
+                        })
+
                     self.diagnostics["venue_diagnostics"].append({
                         "venue_id": source_id,
                         "venue_name": venue.name,
                         "business_date": business_date,
                         "showtimes_returned": len(showtimes),
                         "related_films": related_films[:100],
+                        "candidate_showtimes": candidate_showtimes[:500],
                         "candidate_films": [
                             {
                                 "film_id": film_id,
