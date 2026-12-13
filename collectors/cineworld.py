@@ -91,23 +91,37 @@ def identify_movie_version(
             "language": source_language,
         }
 
-    match = re.fullmatch(
-        r"\s*(.*?)\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]\s*",
-        source_title,
-    )
+    # Cinema feeds may append several bracketed labels, for example
+    # "Dada (2026) (Telugu)". Strip trailing groups one at a time.
+    base_title = source_title
+    suffix_labels = []
 
-    if not match:
+    while True:
+        match = re.fullmatch(
+            r"(.*?)\\s*[\\(\\[]\\s*([^\\)\\]]+?)\\s*[\\)\\]]\\s*",
+            base_title,
+        )
+
+        if not match:
+            break
+
+        base_title = match.group(1).strip()
+        suffix_labels.append(match.group(2).strip())
+
+    if normalize_title(base_title) not in targets:
         return None
 
-    base_title = normalize_title(match.group(1))
-    version_label = match.group(2).strip()
-
-    if base_title not in targets or not version_label:
-        return None
+    # Ignore year labels when deriving the language.
+    version_labels = [
+        label
+        for label in reversed(suffix_labels)
+        if not re.fullmatch(r"(?:19|20)\\d{2}", label)
+    ]
+    detected_language = version_labels[-1] if version_labels else None
 
     return {
         "matched": True,
-        "language": source_language or version_label,
+        "language": source_language or detected_language,
     }
 
 
