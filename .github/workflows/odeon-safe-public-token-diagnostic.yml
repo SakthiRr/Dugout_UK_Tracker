@@ -1,0 +1,27 @@
+name: ODEON Safe Public Guest Token Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odeon-safe-public-token-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  public-token-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test public guest token and read-only Vista sites endpoint
+        run: python scripts/odeon_public_token_diagnostic.py
