@@ -18,7 +18,7 @@ FALLBACK_API_BASE = "https://vwc.odeon.co.uk/WSVistaWebClient/ocapi/v1/"
 
 
 def extract_initial_data(html):
-    match = re.search(r"window\\.initialData\\s*=", html)
+    match = re.search(r"window\.initialData\s*=", html)
     if not match:
         return None
     start = html.find("{", match.end())
@@ -31,7 +31,7 @@ def extract_initial_data(html):
         if quoted:
             if escaped:
                 escaped = False
-            elif char == "\\\\":
+            elif char == "\\":
                 escaped = True
             elif char == '"':
                 quoted = False
