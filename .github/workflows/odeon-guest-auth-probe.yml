@@ -1,0 +1,105 @@
+name: odeon-guest-auth-probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/odeon-guest-auth-probe.yml"
+      - "scripts/odeon_guest_auth_probe.rb"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odeon-guest-auth-probe
+  cancel-in-progress: false
+
+jobs:
+  guest-auth:
+    name: ODEON guest authentication and showtime probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: false
+
+      - name: Install ODEON public API client
+        run: gem install odeon_uk -v 5.0.0 --no-document
+
+      - name: Install WARP tools
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Install pinned WARP tools
+        run: |
+          go install github.com/ViRb3/wgcf/v2@v2.3.1
+          go install github.com/windtf/wireproxy/cmd/wireproxy@v1.1.3
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Start and verify WARP
+        timeout-minutes: 4
+        run: |
+          set -Eeuo pipefail
+          mkdir -p warp-test
+          cd warp-test
+          timeout 60s wgcf register --accept-tos
+          timeout 30s wgcf generate
+          test -s wgcf-profile.conf
+          cat > wireproxy.conf <<EOF
+          WGConfig = $PWD/wgcf-profile.conf
+          [Socks5]
+          BindAddress = 127.0.0.1:1056
+          EOF
+          wireproxy -c wireproxy.conf > wireproxy.log 2>&1 &
+          echo "$!" > wireproxy.pid
+          for i in $(seq 1 24); do
+            if curl --silent --show-error --fail --connect-timeout 3 --max-time 8 --socks5-hostname 127.0.0.1:1056 https://www.cloudflare.com/cdn-cgi/trace -o trace.txt; then
+              if grep -q '^warp=on$' trace.txt; then
+                echo "Verified WARP egress."
+                exit 0
+              fi
+            fi
+            sleep 2
+          done
+          cat wireproxy.log || true
+          echo "WARP egress could not be verified."
+          exit 1
+
+      - name: Acquire public guest token and query one site
+        env:
+          ALL_PROXY: socks5h://127.0.0.1:1056
+          HTTPS_PROXY: socks5h://127.0.0.1:1056
+          HTTP_PROXY: socks5h://127.0.0.1:1056
+          all_proxy: socks5h://127.0.0.1:1056
+          https_proxy: socks5h://127.0.0.1:1056
+          http_proxy: socks5h://127.0.0.1:1056
+        run: |
+          mkdir -p output
+          ruby scripts/odeon_guest_auth_probe.rb | tee output/odeon_guest_auth_probe.json
+
+      - name: Stop WARP proxy
+        if: always()
+        run: |
+          if [ -f warp-test/wireproxy.pid ]; then
+            kill "$(cat warp-test/wireproxy.pid)" || true
+          fi
+
+      - name: Upload diagnostic result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: odeon-guest-auth-probe
+          path: output/odeon_guest_auth_probe.json
+          if-no-files-found: warn
+          retention-days: 30
