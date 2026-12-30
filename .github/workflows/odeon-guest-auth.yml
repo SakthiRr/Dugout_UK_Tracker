@@ -1,6 +1,6 @@
 name: odeon-guest-auth-probe
 
-on:
+'on':
   workflow_dispatch:
   push:
     branches:
