@@ -2,6 +2,12 @@ name: ODEON Guest Auth Probe
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/odeon-guest-auth-probe.yml"
+      - "scripts/odeon_guest_auth_probe.rb"
 
 permissions:
   contents: read
@@ -12,6 +18,7 @@ concurrency:
 
 jobs:
   guest-auth:
+    name: ODEON guest authentication and showtime probe
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
