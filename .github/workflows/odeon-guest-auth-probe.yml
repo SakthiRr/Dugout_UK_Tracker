@@ -1,6 +1,6 @@
 name: ODEON Guest Auth Probe
 
-on:
+'on':
   workflow_dispatch:
   push:
     branches:
