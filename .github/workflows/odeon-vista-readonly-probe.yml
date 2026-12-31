@@ -1,0 +1,54 @@
+name: ODEON Vista Read-only API Probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      cinema_id:
+        description: "ODEON Vista cinema ID (Brighton example: 824)"
+        required: true
+        default: "824"
+        type: string
+      business_date:
+        description: "Optional UK business date (YYYY-MM-DD); blank means today in London"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odeon-vista-readonly-probe
+  cancel-in-progress: false
+
+jobs:
+  vista-readonly-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install HTTP client
+        run: python -m pip install requests==2.32.5
+
+      - name: Test authorised Vista read-only endpoints
+        env:
+          ODEON_TOKEN: ${{ secrets.ODEON_TOKEN }}
+          ODEON_CINEMA_ID: ${{ inputs.cinema_id }}
+          ODEON_BUSINESS_DATE: ${{ inputs.business_date }}
+        run: python scripts/odeon_vista_readonly_probe.py
+
+      - name: Upload ODEON Vista response artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: odeon-vista-readonly-${{ inputs.cinema_id }}
+          path: artifacts/odeon_vista/
+          if-no-files-found: warn
+          retention-days: 7
