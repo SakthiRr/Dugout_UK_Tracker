@@ -1,0 +1,35 @@
+name: ODEON Independent HTML Scraper Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      cinema_id:
+        description: "ODEON cinema ID (legacy scraper example defaults to 104)"
+        required: true
+        default: "104"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odeon-independent-html-scraper-test
+  cancel-in-progress: false
+
+jobs:
+  html-scraper-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install minimal scraper dependencies
+        run: python -m pip install requests beautifulsoup4 html5lib
+      - name: Run one-request public HTML scraper diagnostic
+        env:
+          ODEON_CINEMA_ID: ${{ inputs.cinema_id }}
+        run: python scripts/odeon_legacy_html_scraper_probe.py
