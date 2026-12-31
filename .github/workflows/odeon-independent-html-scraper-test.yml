@@ -3,10 +3,10 @@ name: ODEON Independent HTML Scraper Test
 on:
   workflow_dispatch:
     inputs:
-      cinema_id:
-        description: "ODEON cinema ID (legacy scraper example defaults to 104)"
+      cinema_slug:
+        description: "Current ODEON cinema URL slug (example: brighton)"
         required: true
-        default: "104"
+        default: "brighton"
         type: string
 
 permissions:
@@ -31,5 +31,5 @@ jobs:
         run: python -m pip install requests beautifulsoup4 html5lib
       - name: Run one-request public HTML scraper diagnostic
         env:
-          ODEON_CINEMA_ID: ${{ inputs.cinema_id }}
+          ODEON_CINEMA_SLUG: ${{ inputs.cinema_slug }}
         run: python scripts/odeon_legacy_html_scraper_probe.py
